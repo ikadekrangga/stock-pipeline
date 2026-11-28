@@ -108,3 +108,49 @@ so it's only reachable from inside the VM.
   (`user@host` vs `PS C:\...`) tells me which machine I'm on.
 - **The SSH config on Windows was a folder, not a file.** `ls` showed it with
   mode `d-----`. I deleted it and created the file with VS Code.
+
+  ## 4. Automatic security updates
+
+I want security patches to be installed even if I forget to run
+`apt upgrade`. Ubuntu Server already has `unattended-upgrades` installed
+and turned on by default, so for this step I mostly checked that it works
+and tried to understand what it does.
+
+The on/off switch is in `/etc/apt/apt.conf.d/20auto-upgrades`:
+
+```
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+```
+
+`"1"` means it runs every day. If this file is missing or set to `"0"`,
+it can be turned on with `sudo dpkg-reconfigure -plow unattended-upgrades`.
+
+Two systemd timers run it every day:
+
+- `apt-daily.timer` refreshes the package lists (like `apt update`)
+- `apt-daily-upgrade.timer` installs the updates
+
+**What gets updated automatically:** only security updates from Ubuntu.
+The allowed sources are listed under `Allowed-Origins` in
+`/etc/apt/apt.conf.d/50unattended-upgrades`. Normal (non-security) updates
+and packages from other repositories, like Docker, are **not** included.
+
+**What I still need to do manually:**
+
+- Update Docker and other non-Ubuntu packages with `sudo apt update && sudo apt upgrade`
+- Reboot when needed. Automatic reboot is off by default, so after a kernel
+  update the server keeps running the old kernel until I reboot it.
+
+**How I check:**
+
+```bash
+systemctl list-timers 'apt-daily*'                  # both timers are scheduled
+sudo unattended-upgrade --dry-run --debug           # shows allowed origins, installs nothing
+sudo tail -n 20 /var/log/unattended-upgrades/unattended-upgrades.log   # history
+ls /var/run/reboot-required                         # if this file exists, a reboot is needed
+```
+
+**What I learned:** "installed" and "enabled" are not the same thing.
+A tool can be on the system but switched off in its config, so I check
+the config file and the timers, not just the package.
