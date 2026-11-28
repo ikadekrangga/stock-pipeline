@@ -1,3 +1,3 @@
 #!/usr/bin/env bash
-echo "Halo, $USER!"
+echo "Halo mok, $USER!"
 echo "Sekarang Tanggal : $(date)"
