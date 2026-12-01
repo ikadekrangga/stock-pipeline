@@ -41,7 +41,8 @@ Stock price API  ->  Python (extract)  ->  raw files
 .
 ├── config/      # pipeline settings (e.g. list of tickers)
 ├── docs/        # notes and documentation
-├── pipeline/    # Python code
+├── src
+|   |-stock_pipeline/    # Python code
 ├── scripts/     # bash scripts to run the pipeline
 ├── sql/
 │   ├── schema/      # table and role definitions
@@ -68,3 +69,9 @@ from `uv.lock`. `pre-commit install` sets up the checks that run before every co
 
 - [Server setup notes](docs/server-setup.md): how the Ubuntu server was set up
   and secured (SSH keys, firewall, automatic security updates)
+
+## Running tests
+
+``` bash
+uv run pytest
+```
