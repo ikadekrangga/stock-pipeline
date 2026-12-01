@@ -1,0 +1,11 @@
+# IDX saham yang akan diekstraksi
+# Format mengikuti Yahoo Finance
+
+[tickers]
+symbols = [
+    "BBCA.JK",
+    "BBRI.JK",
+    "BMRI.JK",
+    "TKLM.JK",
+    "ASII.JK"
+]
