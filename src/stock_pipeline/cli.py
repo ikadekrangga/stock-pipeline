@@ -17,6 +17,7 @@ from stock_pipeline.storage import (
     partition_path,
     write_parquet_atomic,
 )
+from stock_pipeline.trading_calendar import TradingCalendar, XIDXCalendar
 
 EXCHANGE_TZ = ZoneInfo("Asia/Jakarta")
 
@@ -59,8 +60,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run_extract(trade_date: date, source: PriceSource, data_dir: Path) -> int:
+def run_extract(
+    trade_date: date,
+    source: PriceSource,
+    calendar: TradingCalendar,
+    data_dir: Path,
+) -> int:
     """Jalankan extract untuk satu tanggal dan simpan hasilnya ke raw layer."""
+    if not calendar.is_trading_day(trade_date):
+        print(f"{trade_date} is not an IDX trading day, skipping")
+        return 0
+
     run_id = uuid.uuid4().hex
     symbols = load_tickers()
     prices = extract_prices(source, symbols, trade_date)
@@ -87,7 +97,11 @@ def run_extract(trade_date: date, source: PriceSource, data_dir: Path) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None, source: PriceSource | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    source: PriceSource | None = None,
+    calendar: TradingCalendar | None = None,
+) -> int:
     """Titik masuk CLI. Kembalikan exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -96,7 +110,9 @@ def main(argv: list[str] | None = None, source: PriceSource | None = None) -> in
         trade_date = args.date or today_in_jakarta()
         if source is None:
             source = YFinanceSource()
-        return run_extract(trade_date, source, args.data_dir)
+        if calendar is None:
+            calendar = XIDXCalendar()
+        return run_extract(trade_date, source, calendar, args.data_dir)
 
     parser.print_help()
     return 0

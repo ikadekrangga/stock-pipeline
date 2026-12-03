@@ -1,4 +1,4 @@
-"""Test double untuk sumber harga."""
+"""Test double untuk sumber harga dan kalender bursa."""
 
 from datetime import date
 
@@ -35,3 +35,14 @@ class FakeSource:
             "stock_splits": 0.0,
         }
         return pd.DataFrame([row], columns=PRICE_COLUMNS)
+
+
+class FakeCalendar:
+    """Kalender palsu: semua hari dianggap buka, kecuali closed_days."""
+
+    def __init__(self, closed_days: set[date] | None = None) -> None:
+        self.closed_days = closed_days or set()
+
+    def is_trading_day(self, day: date) -> bool:
+        """Kembalikan False hanya untuk tanggal di closed_days."""
+        return day not in self.closed_days
