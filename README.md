@@ -75,3 +75,13 @@ from `uv.lock`. `pre-commit install` sets up the checks that run before every co
 ``` bash
 uv run pytest
 ```
+## Exit code
+
+| Kode | Arti |
+|---|---|
+| `0` | Sukses, atau tanggal bukan hari bursa sehingga dilewati |
+| `1` | Hari bursa, tetapi tidak ada data sama sekali untuk semua simbol |
+| `2` | Cara pemakaian salah, misalnya format `--date` tidak valid |
+| `3` | Sebagian simbol gagal setelah retry; data simbol yang berhasil tetap disimpan |
+
+Error sementara (koneksi, timeout, rate limit, data kosong pada hari bursa) dicoba ulang hingga 4 kali dengan exponential backoff dan jitter. Menjalankan ulang tanggal yang sama aman karena penyimpanannya idempoten.

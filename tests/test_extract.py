@@ -1,10 +1,12 @@
-"""Test untuk extract_prices."""
+"""Test untuk extract_prices dan retry."""
 
 from datetime import date
 
-from stock_pipeline.extract import extract_prices
+import pytest
+
+from stock_pipeline.extract import MAX_ATTEMPTS, extract_prices
 from stock_pipeline.sources import PRICE_COLUMNS
-from tests.fakes import FakeSource
+from tests.fakes import FakeSource, FlakySource
 
 TRADE_DATE = date(2026, 12, 2)
 
@@ -14,9 +16,10 @@ def test_extract_combines_all_symbols(fake_source):
 
     result = extract_prices(fake_source, symbols, TRADE_DATE)
 
-    assert list(result.columns) == PRICE_COLUMNS
-    assert result["symbol"].tolist() == symbols
-    assert result.index.tolist() == [0, 1]
+    assert list(result.prices.columns) == PRICE_COLUMNS
+    assert result.prices["symbol"].tolist() == symbols
+    assert result.prices.index.tolist() == [0, 1]
+    assert result.failed == {}
 
 
 def test_extract_calls_source_for_each_symbol(fake_source):
@@ -28,12 +31,13 @@ def test_extract_calls_source_for_each_symbol(fake_source):
     ]
 
 
-def test_extract_skips_empty_symbols():
+def test_extract_records_empty_symbol_as_failed():
     source = FakeSource(empty_symbols={"TLKM.JK"})
 
     result = extract_prices(source, ["BBCA.JK", "TLKM.JK"], TRADE_DATE)
 
-    assert result["symbol"].tolist() == ["BBCA.JK"]
+    assert result.prices["symbol"].tolist() == ["BBCA.JK"]
+    assert list(result.failed) == ["TLKM.JK"]
 
 
 def test_extract_all_empty_returns_empty_frame():
@@ -41,5 +45,35 @@ def test_extract_all_empty_returns_empty_frame():
 
     result = extract_prices(source, ["BBCA.JK"], TRADE_DATE)
 
-    assert result.empty
-    assert list(result.columns) == PRICE_COLUMNS
+    assert result.prices.empty
+    assert list(result.prices.columns) == PRICE_COLUMNS
+    assert list(result.failed) == ["BBCA.JK"]
+
+
+def test_extract_retries_transient_error_then_succeeds():
+    source = FlakySource(failures=2)
+
+    result = extract_prices(source, ["BBCA.JK"], TRADE_DATE)
+
+    assert len(source.calls) == 3
+    assert result.prices["symbol"].tolist() == ["BBCA.JK"]
+    assert result.failed == {}
+
+
+def test_extract_gives_up_after_max_attempts():
+    source = FlakySource(failures=100)
+
+    result = extract_prices(source, ["BBCA.JK"], TRADE_DATE)
+
+    assert len(source.calls) == MAX_ATTEMPTS
+    assert result.prices.empty
+    assert result.failed == {"BBCA.JK": "temporary failure"}
+
+
+def test_extract_does_not_retry_unexpected_error():
+    source = FlakySource(failures=1, error=ValueError("bug"))
+
+    with pytest.raises(ValueError, match="bug"):
+        extract_prices(source, ["BBCA.JK"], TRADE_DATE)
+
+    assert len(source.calls) == 1

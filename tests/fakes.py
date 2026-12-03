@@ -4,7 +4,7 @@ from datetime import date
 
 import pandas as pd
 
-from stock_pipeline.sources import PRICE_COLUMNS
+from stock_pipeline.sources import PRICE_COLUMNS, TransientSourceError
 
 
 class FakeSource:
@@ -35,6 +35,22 @@ class FakeSource:
             "stock_splits": 0.0,
         }
         return pd.DataFrame([row], columns=PRICE_COLUMNS)
+
+
+class FlakySource(FakeSource):
+    """Sumber yang gagal sebanyak `failures` kali dulu, baru berhasil."""
+
+    def __init__(self, failures: int, error: Exception | None = None) -> None:
+        super().__init__()
+        self.failures = failures
+        self.error = error or TransientSourceError("temporary failure")
+
+    def fetch_daily_prices(self, symbol: str, trade_date: date) -> pd.DataFrame:
+        """Lempar error untuk percobaan awal, lalu kembalikan data contoh."""
+        if len(self.calls) < self.failures:
+            self.calls.append((symbol, trade_date))
+            raise self.error
+        return super().fetch_daily_prices(symbol, trade_date)
 
 
 class FakeCalendar:

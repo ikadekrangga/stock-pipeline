@@ -21,6 +21,11 @@ from stock_pipeline.trading_calendar import TradingCalendar, XIDXCalendar
 
 EXCHANGE_TZ = ZoneInfo("Asia/Jakarta")
 
+EXIT_OK = 0
+EXIT_FAILURE = 1
+EXIT_USAGE = 2  # dipakai otomatis oleh argparse
+EXIT_PARTIAL = 3
+
 
 def today_in_jakarta() -> date:
     """Kembalikan tanggal hari ini menurut zona waktu bursa (WIB)."""
@@ -69,18 +74,18 @@ def run_extract(
     """Jalankan extract untuk satu tanggal dan simpan hasilnya ke raw layer."""
     if not calendar.is_trading_day(trade_date):
         print(f"{trade_date} is not an IDX trading day, skipping")
-        return 0
+        return EXIT_OK
 
     run_id = uuid.uuid4().hex
     symbols = load_tickers()
-    prices = extract_prices(source, symbols, trade_date)
+    result = extract_prices(source, symbols, trade_date)
 
-    if prices.empty:
+    if result.prices.empty:
         print(f"No price data for {trade_date}", file=sys.stderr)
-        return 1
+        return EXIT_FAILURE
 
     raw = add_metadata(
-        prices,
+        result.prices,
         source_name=source.name,
         run_id=run_id,
         ingested_at=datetime.now(UTC),
@@ -90,11 +95,19 @@ def run_extract(
 
     print(f"Run ID: {run_id}")
     print(f"Trade date: {trade_date}")
-    counts = prices["symbol"].value_counts()
+    counts = result.prices["symbol"].value_counts()
     for symbol in symbols:
-        print(f"  {symbol}: {counts.get(symbol, 0)} row(s)")
+        if symbol in result.failed:
+            print(f"  {symbol}: FAILED")
+        else:
+            print(f"  {symbol}: {counts.get(symbol, 0)} row(s)")
     print(f"Saved {len(raw)} row(s) to {path}")
-    return 0
+
+    if result.failed:
+        for symbol, reason in result.failed.items():
+            print(f"Failed {symbol}: {reason}", file=sys.stderr)
+        return EXIT_PARTIAL
+    return EXIT_OK
 
 
 def main(
@@ -115,7 +128,7 @@ def main(
         return run_extract(trade_date, source, calendar, args.data_dir)
 
     parser.print_help()
-    return 0
+    return EXIT_OK
 
 
 if __name__ == "__main__":
