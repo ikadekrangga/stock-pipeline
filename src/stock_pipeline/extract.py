@@ -1,6 +1,6 @@
 """Logika extract: ambil harga semua simbol untuk satu tanggal, dengan retry."""
 
-import sys
+import logging
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -20,6 +20,8 @@ from stock_pipeline.sources import (
     SourceError,
     TransientSourceError,
 )
+
+logger = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 4
 RETRY_WAIT = wait_exponential_jitter(initial=1, max=30, jitter=1)
@@ -41,9 +43,13 @@ def extract_prices(
     failed = {}
     for symbol in symbols:
         try:
-            frames.append(fetch_with_retry(source, symbol, trade_date))
+            df = fetch_with_retry(source, symbol, trade_date)
         except SourceError as exc:
             failed[symbol] = str(exc)
+            logger.error("symbol_failed", extra={"symbol": symbol, "error": str(exc)})
+            continue
+        frames.append(df)
+        logger.info("symbol_fetched", extra={"symbol": symbol, "rows": len(df)})
 
     if not frames:
         return ExtractResult(prices=pd.DataFrame(columns=PRICE_COLUMNS), failed=failed)
@@ -58,10 +64,10 @@ def fetch_with_retry(
         retry=retry_if_exception_type(TransientSourceError),
         stop=stop_after_attempt(MAX_ATTEMPTS),
         wait=RETRY_WAIT,
-        before_sleep=_report_retry,
+        before_sleep=_log_retry,
         reraise=True,
     )
-    return retrying(_fetch_once, source, symbol, trade_date)
+    return retrying(_fetch_once, source=source, symbol=symbol, trade_date=trade_date)
 
 
 def _fetch_once(source: PriceSource, symbol: str, trade_date: date) -> pd.DataFrame:
@@ -72,12 +78,15 @@ def _fetch_once(source: PriceSource, symbol: str, trade_date: date) -> pd.DataFr
     return df
 
 
-def _report_retry(retry_state: RetryCallState) -> None:
-    """Cetak info percobaan ulang ke stderr."""
-    exc = retry_state.outcome.exception()
-    wait = retry_state.next_action.sleep
-    print(
-        f"Attempt {retry_state.attempt_number}/{MAX_ATTEMPTS} failed ({exc}); "
-        f"retrying in {wait:.1f}s",
-        file=sys.stderr,
+def _log_retry(retry_state: RetryCallState) -> None:
+    """Catat percobaan ulang sebagai log WARNING."""
+    logger.warning(
+        "retry_scheduled",
+        extra={
+            "symbol": retry_state.kwargs["symbol"],
+            "attempt": retry_state.attempt_number,
+            "max_attempts": MAX_ATTEMPTS,
+            "wait_seconds": round(retry_state.next_action.sleep, 1),
+            "error": str(retry_state.outcome.exception()),
+        },
     )

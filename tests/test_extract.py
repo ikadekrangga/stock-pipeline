@@ -1,5 +1,6 @@
 """Test untuk extract_prices dan retry."""
 
+import logging
 from datetime import date
 
 import pytest
@@ -77,3 +78,14 @@ def test_extract_does_not_retry_unexpected_error():
         extract_prices(source, ["BBCA.JK"], TRADE_DATE)
 
     assert len(source.calls) == 1
+
+
+def test_extract_logs_each_retry(caplog):
+    source = FlakySource(failures=2)
+
+    with caplog.at_level(logging.WARNING, logger="stock_pipeline.extract"):
+        extract_prices(source, ["BBCA.JK"], TRADE_DATE)
+
+    retries = [r for r in caplog.records if r.getMessage() == "retry_scheduled"]
+    assert [r.attempt for r in retries] == [1, 2]
+    assert all(r.symbol == "BBCA.JK" for r in retries)

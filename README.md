@@ -85,3 +85,25 @@ uv run pytest
 | `3` | Sebagian simbol gagal setelah retry; data simbol yang berhasil tetap disimpan |
 
 Error sementara (koneksi, timeout, rate limit, data kosong pada hari bursa) dicoba ulang hingga 4 kali dengan exponential backoff dan jitter. Menjalankan ulang tanggal yang sama aman karena penyimpanannya idempoten.
+
+## Logging
+
+Semua log ditulis ke stdout sebagai JSON Lines (satu objek JSON per baris). Setiap baris berisi `timestamp` (UTC), `level`, `logger`, `event`, dan `run_id`, ditambah field khusus event seperti `symbol`, `rows`, atau `exit_code`.
+
+Atur level dengan opsi global `--log-level` (default `INFO`):
+
+```bash
+stock-pipeline --log-level WARNING extract --date 2026-12-02
+```
+
+Contoh membaca log dengan `jq`:
+
+```bash
+# Ringkasan setiap run
+jq -c 'select(.event == "run_finished") | {run_id, exit_code, duration_ms}' extract.log
+
+# Semua log dari satu run
+jq -c 'select(.run_id == "<run_id>")' extract.log
+```
+
+Event utama: `run_started`, `non_trading_day_skipped`, `symbol_fetched`, `retry_scheduled`, `symbol_failed`, `no_price_data`, `parquet_saved`, `run_finished`, `run_crashed`. `run_id` di log sama dengan kolom `run_id` di file Parquet.
