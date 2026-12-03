@@ -2,13 +2,21 @@
 
 import argparse
 import sys
-from datetime import date, datetime
+import uuid
+from datetime import UTC, date, datetime
 from importlib.metadata import version
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from stock_pipeline.config import load_tickers
 from stock_pipeline.extract import extract_prices
 from stock_pipeline.sources import PriceSource, YFinanceSource
+from stock_pipeline.storage import (
+    DEFAULT_RAW_DIR,
+    add_metadata,
+    partition_path,
+    write_parquet_atomic,
+)
 
 EXCHANGE_TZ = ZoneInfo("Asia/Jakarta")
 
@@ -42,11 +50,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Tanggal perdagangan format YYYY-MM-DD (default: hari ini WIB).",
     )
+    extract_parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=DEFAULT_RAW_DIR,
+        help="Folder raw layer tujuan (default: data/raw).",
+    )
     return parser
 
 
-def run_extract(trade_date: date, source: PriceSource) -> int:
-    """Jalankan extract untuk satu tanggal dan cetak ringkasannya."""
+def run_extract(trade_date: date, source: PriceSource, data_dir: Path) -> int:
+    """Jalankan extract untuk satu tanggal dan simpan hasilnya ke raw layer."""
+    run_id = uuid.uuid4().hex
     symbols = load_tickers()
     prices = extract_prices(source, symbols, trade_date)
 
@@ -54,10 +69,21 @@ def run_extract(trade_date: date, source: PriceSource) -> int:
         print(f"No price data for {trade_date}", file=sys.stderr)
         return 1
 
+    raw = add_metadata(
+        prices,
+        source_name=source.name,
+        run_id=run_id,
+        ingested_at=datetime.now(UTC),
+    )
+    path = partition_path(data_dir, trade_date)
+    write_parquet_atomic(raw, path)
+
+    print(f"Run ID: {run_id}")
     print(f"Trade date: {trade_date}")
     counts = prices["symbol"].value_counts()
     for symbol in symbols:
         print(f"  {symbol}: {counts.get(symbol, 0)} row(s)")
+    print(f"Saved {len(raw)} row(s) to {path}")
     return 0
 
 
@@ -70,7 +96,7 @@ def main(argv: list[str] | None = None, source: PriceSource | None = None) -> in
         trade_date = args.date or today_in_jakarta()
         if source is None:
             source = YFinanceSource()
-        return run_extract(trade_date, source)
+        return run_extract(trade_date, source, args.data_dir)
 
     parser.print_help()
     return 0
