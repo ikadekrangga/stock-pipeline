@@ -4,8 +4,15 @@ from datetime import date
 from unittest.mock import patch
 
 import pandas as pd
+import pytest
+from yfinance.exceptions import YFPricesMissingError, YFRateLimitError, YFTzMissingError
 
-from stock_pipeline.sources import PRICE_COLUMNS, YFinanceSource
+from stock_pipeline.sources import (
+    PRICE_COLUMNS,
+    SourceError,
+    TransientSourceError,
+    YFinanceSource,
+)
 
 TRADE_DATE = date(2026, 12, 2)
 
@@ -67,3 +74,43 @@ def test_fetch_empty_returns_empty_frame(mock_ticker):
 
     assert result.empty
     assert list(result.columns) == PRICE_COLUMNS
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConnectionError("connection reset"),
+        TimeoutError("timed out"),
+        YFRateLimitError(),
+    ],
+)
+@patch("stock_pipeline.sources.yf.Ticker")
+def test_fetch_wraps_transient_errors(mock_ticker, error):
+    mock_ticker.return_value.history.side_effect = error
+
+    with pytest.raises(TransientSourceError) as exc_info:
+        YFinanceSource().fetch_daily_prices("BBCA.JK", TRADE_DATE)
+
+    assert exc_info.value.__cause__ is error
+
+
+@patch("stock_pipeline.sources.yf.Ticker")
+def test_fetch_missing_prices_returns_empty_frame(mock_ticker):
+    mock_ticker.return_value.history.side_effect = YFPricesMissingError(
+        "BBCA.JK", "(1d 2026-11-29 -> 2026-11-30)"
+    )
+
+    result = YFinanceSource().fetch_daily_prices("BBCA.JK", TRADE_DATE)
+
+    assert result.empty
+    assert list(result.columns) == PRICE_COLUMNS
+
+
+@patch("stock_pipeline.sources.yf.Ticker")
+def test_fetch_other_yfinance_error_is_not_transient(mock_ticker):
+    mock_ticker.return_value.history.side_effect = YFTzMissingError("XXXX.JK")
+
+    with pytest.raises(SourceError) as exc_info:
+        YFinanceSource().fetch_daily_prices("XXXX.JK", TRADE_DATE)
+
+    assert not isinstance(exc_info.value, TransientSourceError)
