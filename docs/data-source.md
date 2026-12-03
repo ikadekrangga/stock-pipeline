@@ -63,3 +63,15 @@ yf.Ticker("BBCA.JK").history(start=..., end=..., auto_adjust=False)
    calendar (task 1.5) to tell a holiday apart from a missing ticker or a
    source problem (task 1.6).
 4. Keep the number of requests low, since this is an unofficial source.
+
+## Kalender bursa
+
+- Pipeline memakai kalender `XIDX` (kode MIC untuk Bursa Efek Indonesia) dari library `exchange_calendars`.
+- Kalau tanggal bukan hari bursa, `stock-pipeline extract` melewati tanggal itu: sumber data tidak dipanggil, tidak ada file yang ditulis, dan exit code `0`.
+- Exit code `1` hanya muncul kalau bursa buka tetapi tidak ada data sama sekali. Itu tanda ada masalah di sumber.
+- Daftar libur di library dikelola komunitas dan bisa tertinggal dari pengumuman resmi BEI, terutama cuti bersama. Verifikasi setiap awal tahun dengan pengumuman hari libur bursa di idx.co.id.
+- Verifikasi Desember 2026: <tulis hasil perbandinganmu di langkah 3, misalnya "cocok dengan pengumuman BEI" atau "beda: ...">
+
+## Catatan: data kosong sementara
+
+- TLKM.JK pernah mengembalikan data kosong saat eksplorasi (tugas 1.2), tetapi ada datanya saat diambil ulang. Data kosong dari Yahoo bisa bersifat sementara, sehingga retry diperlukan (tugas 1.6).
