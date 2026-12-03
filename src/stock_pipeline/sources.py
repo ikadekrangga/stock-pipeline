@@ -35,6 +35,8 @@ YFINANCE_COLUMN_MAP = {
 class PriceSource(Protocol):
     """Kontrak untuk semua sumber harga harian"""
 
+    name: str
+
     def fetch_daily_prices(self, symbol: str, trade_date: date) -> pd.DataFrame:
         """Mengambil harga tiap simbol pada satu tanggal sesuai PRICE_COLUMNS"""
         ...
@@ -42,6 +44,8 @@ class PriceSource(Protocol):
 
 class YFinanceSource:
     """Adapter pembungkus yfinance ke skema standar pipeline"""
+
+    name = "yfinance"
 
     def __init__(self, timeout: float = 10.0) -> None:
         self.timeout = timeout

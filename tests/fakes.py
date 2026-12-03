@@ -10,6 +10,8 @@ from stock_pipeline.sources import PRICE_COLUMNS
 class FakeSource:
     """Sumber harga palsu yang tidak memakai internet."""
 
+    name = "fake"
+
     def __init__(self, empty_symbols: set[str] | None = None) -> None:
         self.empty_symbols = empty_symbols or set()
         self.calls: list[tuple[str, date]] = []
