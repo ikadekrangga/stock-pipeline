@@ -107,3 +107,16 @@ jq -c 'select(.run_id == "<run_id>")' extract.log
 ```
 
 Event utama: `run_started`, `non_trading_day_skipped`, `symbol_fetched`, `retry_scheduled`, `symbol_failed`, `no_price_data`, `parquet_saved`, `run_finished`, `run_crashed`. `run_id` di log sama dengan kolom `run_id` di file Parquet.
+
+## Backfill
+
+Isi raw layer untuk rentang tanggal. Hanya hari bursa (kalender XIDX) yang diambil:
+
+```bash
+stock-pipeline backfill --start 2026-11-01 --end 2026-11-30
+```
+
+- `--delay` (default `1.0`): jeda dalam detik antar tanggal, untuk membatasi laju request ke Yahoo.
+- `--skip-existing`: lewati tanggal yang file Parquet-nya sudah ada; dipakai untuk melanjutkan backfill yang terputus. Tanpa opsi ini, tanggal yang sudah ada diambil ulang dan ditimpa (aman karena idempoten).
+- Rentang maksimal 366 hari, `--end` tidak boleh di masa depan. Untuk backfill lebih panjang, jalankan per tahun.
+- Satu backfill = satu `run_id`. Exit code: `0` semua tanggal sukses, `1` semua gagal, `3` campuran.

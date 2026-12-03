@@ -7,7 +7,13 @@ from importlib.metadata import version
 import pandas as pd
 import pytest
 
-from stock_pipeline.cli import EXIT_FAILURE, EXIT_OK, EXIT_PARTIAL, main
+from stock_pipeline.cli import (
+    EXIT_FAILURE,
+    EXIT_OK,
+    EXIT_PARTIAL,
+    combine_exit_codes,
+    main,
+)
 from stock_pipeline.config import load_tickers
 from tests.fakes import FakeCalendar, FakeSource
 
@@ -144,3 +150,105 @@ def test_extract_invalid_date_exits_two(capsys):
 
     assert exc_info.value.code == 2
     assert "invalid fromisoformat value" in capsys.readouterr().err
+
+
+WEEKEND = {date(2026, 11, 28), date(2026, 11, 29)}
+
+
+def backfill_args(tmp_path, *extra: str) -> list[str]:
+    """Argumen backfill 27–30 Nov 2026 (Jumat sampai Senin) tanpa jeda."""
+    return [
+        "backfill",
+        "--start",
+        "2026-11-27",
+        "--end",
+        "2026-11-30",
+        "--data-dir",
+        str(tmp_path),
+        "--delay",
+        "0",
+        *extra,
+    ]
+
+
+def test_backfill_processes_only_trading_days(fake_source, capsys, tmp_path):
+    calendar = FakeCalendar(closed_days=WEEKEND)
+
+    exit_code = main(backfill_args(tmp_path), source=fake_source, calendar=calendar)
+
+    assert exit_code == EXIT_OK
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "date=2026-11-27",
+        "date=2026-11-30",
+    ]
+    called_dates = {trade_date for _, trade_date in fake_source.calls}
+    assert called_dates == {date(2026, 11, 27), date(2026, 11, 30)}
+
+    events = read_events(capsys)
+    planned = next(e for e in events if e["event"] == "backfill_planned")
+    assert planned["trading_days"] == 2
+    assert len({entry["run_id"] for entry in events}) == 1
+
+
+def test_backfill_skip_existing_only_fetches_missing_dates(
+    fake_source, capsys, tmp_path
+):
+    calendar = FakeCalendar(closed_days=WEEKEND)
+    main(
+        ["extract", "--date", "2026-11-27", "--data-dir", str(tmp_path)],
+        source=FakeSource(),
+        calendar=calendar,
+    )
+
+    exit_code = main(
+        backfill_args(tmp_path, "--skip-existing"),
+        source=fake_source,
+        calendar=calendar,
+    )
+
+    assert exit_code == EXIT_OK
+    called_dates = {trade_date for _, trade_date in fake_source.calls}
+    assert called_dates == {date(2026, 11, 30)}
+    names = event_names(read_events(capsys))
+    assert "date_skipped_existing" in names
+
+
+def test_backfill_partial_when_some_symbols_fail(capsys, tmp_path):
+    source = FakeSource(empty_symbols={"TLKM.JK"})
+    calendar = FakeCalendar(closed_days=WEEKEND)
+
+    exit_code = main(backfill_args(tmp_path), source=source, calendar=calendar)
+
+    assert exit_code == EXIT_PARTIAL
+    summary = next(e for e in read_events(capsys) if e["event"] == "backfill_summary")
+    assert summary["dates_partial"] == 2
+
+
+@pytest.mark.parametrize(
+    ("codes", "expected"),
+    [
+        ([], EXIT_OK),
+        ([EXIT_OK, EXIT_OK], EXIT_OK),
+        ([EXIT_FAILURE, EXIT_FAILURE], EXIT_FAILURE),
+        ([EXIT_OK, EXIT_FAILURE], EXIT_PARTIAL),
+        ([EXIT_OK, EXIT_PARTIAL], EXIT_PARTIAL),
+    ],
+)
+def test_combine_exit_codes(codes, expected):
+    assert combine_exit_codes(codes) == expected
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "message"),
+    [
+        ("2026-11-30", "2026-11-27", "--start must be on or before --end"),
+        ("2026-11-27", "2099-01-01", "--end cannot be in the future"),
+        ("2024-01-01", "2026-11-30", "range is longer than"),
+    ],
+)
+def test_backfill_rejects_invalid_range(capsys, start, end, message):
+    with pytest.raises(SystemExit) as exc_info:
+        main(["backfill", "--start", start, "--end", end])
+
+    assert exc_info.value.code == 2
+    assert message in capsys.readouterr().err

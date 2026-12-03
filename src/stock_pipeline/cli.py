@@ -5,6 +5,7 @@ import logging
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from importlib.metadata import version
 from pathlib import Path
@@ -20,7 +21,11 @@ from stock_pipeline.storage import (
     partition_path,
     write_parquet_atomic,
 )
-from stock_pipeline.trading_calendar import TradingCalendar, XIDXCalendar
+from stock_pipeline.trading_calendar import (
+    TradingCalendar,
+    XIDXCalendar,
+    trading_days_between,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +37,8 @@ EXIT_USAGE = 2  # dipakai otomatis oleh argparse
 EXIT_PARTIAL = 3
 
 LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR"]
+MAX_BACKFILL_DAYS = 366
+DEFAULT_BACKFILL_DELAY = 1.0
 
 
 def today_in_jakarta() -> date:
@@ -75,22 +82,51 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_RAW_DIR,
         help="Folder raw layer tujuan (default: data/raw).",
     )
+
+    backfill_parser = subparsers.add_parser(
+        "backfill",
+        help="Ambil harga untuk rentang tanggal (hanya hari bursa).",
+    )
+    backfill_parser.add_argument(
+        "--start",
+        type=date.fromisoformat,
+        required=True,
+        help="Tanggal awal format YYYY-MM-DD (inklusif).",
+    )
+    backfill_parser.add_argument(
+        "--end",
+        type=date.fromisoformat,
+        required=True,
+        help="Tanggal akhir format YYYY-MM-DD (inklusif).",
+    )
+    backfill_parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=DEFAULT_RAW_DIR,
+        help="Folder raw layer tujuan (default: data/raw).",
+    )
+    backfill_parser.add_argument(
+        "--delay",
+        type=float,
+        default=DEFAULT_BACKFILL_DELAY,
+        help="Jeda dalam detik antar tanggal (default: 1.0).",
+    )
+    backfill_parser.add_argument(
+        "--skip-existing",
+        action="store_true",
+        help="Lewati tanggal yang file Parquet-nya sudah ada.",
+    )
     return parser
 
 
-def run_extract(
-    trade_date: date,
-    source: PriceSource,
-    calendar: TradingCalendar,
-    data_dir: Path,
-) -> int:
-    """Jalankan satu run extract dengan run_id, catat awal dan akhirnya."""
+def run_command(command: str, body: Callable[[str], int], **fields: object) -> int:
+    """Bingkai satu run: buat run_id, catat awal, akhir, durasi, dan crash."""
     run_id = uuid.uuid4().hex
     token = run_id_var.set(run_id)
     started = time.perf_counter()
-    logger.info("run_started", extra={"command": "extract", "trade_date": trade_date})
+    logger.info("run_started", extra={"command": command, **fields})
     try:
-        exit_code = _extract_and_save(trade_date, source, calendar, data_dir, run_id)
+        exit_code = body(run_id)
         logger.info(
             "run_finished",
             extra={"exit_code": exit_code, "duration_ms": _elapsed_ms(started)},
@@ -101,6 +137,42 @@ def run_extract(
         raise
     finally:
         run_id_var.reset(token)
+
+
+def run_extract(
+    trade_date: date,
+    source: PriceSource,
+    calendar: TradingCalendar,
+    data_dir: Path,
+) -> int:
+    """Jalankan extract untuk satu tanggal."""
+    return run_command(
+        "extract",
+        lambda run_id: _extract_and_save(
+            trade_date, source, calendar, data_dir, run_id
+        ),
+        trade_date=trade_date,
+    )
+
+
+def run_backfill(
+    start: date,
+    end: date,
+    source: PriceSource,
+    calendar: TradingCalendar,
+    data_dir: Path,
+    delay: float,
+    skip_existing: bool,
+) -> int:
+    """Jalankan extract untuk setiap hari bursa dalam rentang tanggal."""
+    return run_command(
+        "backfill",
+        lambda run_id: _backfill(
+            start, end, source, calendar, data_dir, delay, skip_existing, run_id
+        ),
+        start=start,
+        end=end,
+    )
 
 
 def _extract_and_save(
@@ -133,6 +205,7 @@ def _extract_and_save(
     logger.info(
         "parquet_saved",
         extra={
+            "trade_date": trade_date,
             "path": str(path),
             "rows": len(raw),
             "symbols_ok": len(symbols) - len(result.failed),
@@ -143,9 +216,68 @@ def _extract_and_save(
     return EXIT_PARTIAL if result.failed else EXIT_OK
 
 
+def _backfill(
+    start: date,
+    end: date,
+    source: PriceSource,
+    calendar: TradingCalendar,
+    data_dir: Path,
+    delay: float,
+    skip_existing: bool,
+    run_id: str,
+) -> int:
+    """Isi utama backfill: loop hari bursa dengan jeda antar tanggal."""
+    days = trading_days_between(calendar, start, end)
+    logger.info("backfill_planned", extra={"trading_days": len(days)})
+
+    exit_codes = []
+    fetched_any = False
+    for day in days:
+        if skip_existing and partition_path(data_dir, day).exists():
+            logger.info("date_skipped_existing", extra={"trade_date": day})
+            continue
+        if fetched_any:
+            time.sleep(delay)
+        fetched_any = True
+        exit_codes.append(_extract_and_save(day, source, calendar, data_dir, run_id))
+
+    logger.info(
+        "backfill_summary",
+        extra={
+            "dates_ok": exit_codes.count(EXIT_OK),
+            "dates_partial": exit_codes.count(EXIT_PARTIAL),
+            "dates_failed": exit_codes.count(EXIT_FAILURE),
+        },
+    )
+    return combine_exit_codes(exit_codes)
+
+
+def combine_exit_codes(exit_codes: list[int]) -> int:
+    """Gabungkan exit code per tanggal menjadi satu exit code backfill."""
+    if all(code == EXIT_OK for code in exit_codes):
+        return EXIT_OK
+    if all(code == EXIT_FAILURE for code in exit_codes):
+        return EXIT_FAILURE
+    return EXIT_PARTIAL
+
+
 def _elapsed_ms(started: float) -> int:
     """Hitung milidetik sejak `started` (dari time.perf_counter)."""
     return round((time.perf_counter() - started) * 1000)
+
+
+def _validate_backfill_args(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    """Tolak rentang backfill yang tidak masuk akal (exit code 2)."""
+    if args.start > args.end:
+        parser.error("--start must be on or before --end")
+    if args.end > today_in_jakarta():
+        parser.error("--end cannot be in the future")
+    if (args.end - args.start).days + 1 > MAX_BACKFILL_DAYS:
+        parser.error(f"range is longer than {MAX_BACKFILL_DAYS} days")
+    if args.delay < 0:
+        parser.error("--delay must be zero or positive")
 
 
 def main(
@@ -165,6 +297,22 @@ def main(
         if calendar is None:
             calendar = XIDXCalendar()
         return run_extract(trade_date, source, calendar, args.data_dir)
+
+    if args.command == "backfill":
+        _validate_backfill_args(parser, args)
+        if source is None:
+            source = YFinanceSource()
+        if calendar is None:
+            calendar = XIDXCalendar()
+        return run_backfill(
+            args.start,
+            args.end,
+            source,
+            calendar,
+            args.data_dir,
+            args.delay,
+            args.skip_existing,
+        )
 
     parser.print_help()
     return EXIT_OK

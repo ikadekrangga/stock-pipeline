@@ -46,10 +46,16 @@ def extract_prices(
             df = fetch_with_retry(source, symbol, trade_date)
         except SourceError as exc:
             failed[symbol] = str(exc)
-            logger.error("symbol_failed", extra={"symbol": symbol, "error": str(exc)})
+            logger.error(
+                "symbol_failed",
+                extra={"symbol": symbol, "trade_date": trade_date, "error": str(exc)},
+            )
             continue
         frames.append(df)
-        logger.info("symbol_fetched", extra={"symbol": symbol, "rows": len(df)})
+        logger.info(
+            "symbol_fetched",
+            extra={"symbol": symbol, "trade_date": trade_date, "rows": len(df)},
+        )
 
     if not frames:
         return ExtractResult(prices=pd.DataFrame(columns=PRICE_COLUMNS), failed=failed)
@@ -84,6 +90,7 @@ def _log_retry(retry_state: RetryCallState) -> None:
         "retry_scheduled",
         extra={
             "symbol": retry_state.kwargs["symbol"],
+            "trade_date": retry_state.kwargs["trade_date"],
             "attempt": retry_state.attempt_number,
             "max_attempts": MAX_ATTEMPTS,
             "wait_seconds": round(retry_state.next_action.sleep, 1),
