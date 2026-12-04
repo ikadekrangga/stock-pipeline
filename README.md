@@ -157,3 +157,25 @@ stock-pipeline db-check
 ```
 
 Password tidak pernah dicetak ke log. Kalau password pernah ter-commit atau tercetak, ganti password-nya.
+
+### Role database
+
+Pengaturan role ada di `sql/000_roles.sql` (idempoten, dijalankan sebagai superuser):
+
+```bash
+docker compose exec -T postgres psql -U postgres -d stocks < sql/000_roles.sql
+```
+
+| Role | Dipakai oleh | Hak |
+|---|---|---|
+| `postgres` | administrasi manual | superuser |
+| `stocks_owner` | file `sql/` (membuat dan mengubah tabel) | pemilik database `stocks` dan schema `market` |
+| `stocks_app` | pipeline Python (`DB_USER`) | `SELECT`, `INSERT`, `UPDATE`, `DELETE` di tabel schema `market`; tidak bisa `DROP`, `ALTER`, `TRUNCATE`, atau `CREATE` |
+
+Password tidak ada di skrip. Atur setelah skrip dijalankan, lalu simpan di `.env`:
+
+```text
+docker compose exec postgres psql -U postgres -d stocks
+\password stocks_owner
+\password stocks_app
+```
