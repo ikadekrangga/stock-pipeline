@@ -200,3 +200,5 @@ stock-pipeline load --all               # semua tanggal di data/raw
 - Semua tanggal dimuat dalam satu transaksi: kalau satu gagal, tidak ada yang tersimpan.
 - Setelah insert, jumlah baris di database dicocokkan dengan jumlah baris di file sebelum commit.
 - Memuat tanggal yang sudah ada saat ini gagal (`UniqueViolation`) karena primary key `(symbol, trade_date)`.
+- Load idempoten (upsert dengan `ON CONFLICT (symbol, trade_date) DO UPDATE`): menjalankan ulang tidak menambah baris. Nilai yang berbeda dari file diperbarui; baris yang sama persis tidak ditulis ulang.
+- Kalau database berisi saham yang tidak ada di file untuk tanggal yang sama, load gagal (`LoadMismatchError`) dan tidak ada yang tersimpan.
