@@ -15,14 +15,16 @@ import psycopg
 from pydantic import ValidationError
 
 from stock_pipeline.config import load_tickers
-from stock_pipeline.db import check_connection
+from stock_pipeline.db import check_connection, connect
 from stock_pipeline.extract import extract_prices
+from stock_pipeline.load import LoadMismatchError, load_partition
 from stock_pipeline.logging_config import configure_logging, run_id_var
 from stock_pipeline.settings import DatabaseSettings
 from stock_pipeline.sources import PriceSource, YFinanceSource
 from stock_pipeline.storage import (
     DEFAULT_RAW_DIR,
     add_metadata,
+    list_partition_dates,
     partition_path,
     write_parquet_atomic,
 )
@@ -121,6 +123,27 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Lewati tanggal yang file Parquet-nya sudah ada.",
     )
+    load_parser = subparsers.add_parser(
+        "load",
+        help="Muat file Parquet raw layer ke tabel market.raw_prices.",
+    )
+    load_target = load_parser.add_mutually_exclusive_group(required=True)
+    load_target.add_argument(
+        "--date",
+        type=date.fromisoformat,
+        help="Tanggal perdagangan yang dimuat, format YYYY-MM-DD.",
+    )
+    load_target.add_argument(
+        "--all",
+        action="store_true",
+        help="Muat semua tanggal yang punya file Parquet di --data-dir.",
+    )
+    load_parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=DEFAULT_RAW_DIR,
+        help="Folder raw layer sumber (default: data/raw).",
+    )
 
     subparsers.add_parser(
         "db-check",
@@ -195,7 +218,9 @@ def _db_check(settings: DatabaseSettings | None) -> int:
     """Isi utama db-check: muat pengaturan, hubungkan, catat hasilnya."""
     if settings is None:
         try:
-            settings = DatabaseSettings()
+            settings = settings or _load_db_settings()
+            if settings is None:
+                return EXIT_FAILURE
         except ValidationError as exc:
             problems = [
                 {"field": ".".join(map(str, err["loc"])), "error": err["msg"]}
@@ -218,6 +243,83 @@ def _db_check(settings: DatabaseSettings | None) -> int:
 
     logger.info("db_connection_ok", extra={**target, **info})
     return EXIT_OK
+
+
+def run_load(
+    trade_date: date | None,
+    load_all: bool,
+    data_dir: Path,
+    calendar: TradingCalendar,
+    settings: DatabaseSettings | None,
+) -> int:
+    """Muat raw layer ke PostgreSQL untuk satu tanggal atau semua tanggal."""
+    return run_command(
+        "load",
+        lambda run_id: _load(trade_date, load_all, data_dir, calendar, settings),
+        trade_date=trade_date,
+        load_all=load_all,
+    )
+
+
+def _load(
+    trade_date: date | None,
+    load_all: bool,
+    data_dir: Path,
+    calendar: TradingCalendar,
+    settings: DatabaseSettings | None,
+) -> int:
+    """Isi utama load: tentukan tanggal, lalu muat semuanya dalam satu koneksi."""
+    if load_all:
+        dates = list_partition_dates(data_dir)
+    elif not calendar.is_trading_day(trade_date):
+        logger.info("non_trading_day_skipped", extra={"trade_date": trade_date})
+        return EXIT_OK
+    elif not partition_path(data_dir, trade_date).exists():
+        logger.error(
+            "partition_not_found",
+            extra={"path": str(partition_path(data_dir, trade_date))},
+        )
+        return EXIT_FAILURE
+    else:
+        dates = [trade_date]
+
+    logger.info("load_planned", extra={"dates": len(dates)})
+    if not dates:
+        return EXIT_OK
+
+    settings = settings or _load_db_settings()
+    if settings is None:
+        return EXIT_FAILURE
+
+    total = 0
+    try:
+        with connect(settings) as conn:
+            for day in dates:
+                rows = load_partition(conn, data_dir, day)
+                total += rows
+                logger.info("partition_loaded", extra={"trade_date": day, "rows": rows})
+    except (psycopg.Error, LoadMismatchError) as exc:
+        logger.error(
+            "load_failed",
+            extra={"error_type": type(exc).__name__, "error": str(exc)},
+        )
+        return EXIT_FAILURE
+
+    logger.info("load_committed", extra={"dates": len(dates), "rows": total})
+    return EXIT_OK
+
+
+def _load_db_settings() -> DatabaseSettings | None:
+    """Baca DatabaseSettings; kalau tidak valid, catat field yang salah."""
+    try:
+        return DatabaseSettings()
+    except ValidationError as exc:
+        problems = [
+            {"field": ".".join(map(str, err["loc"])), "error": err["msg"]}
+            for err in exc.errors(include_input=False)
+        ]
+        logger.error("db_settings_invalid", extra={"problems": problems})
+        return None
 
 
 def _extract_and_save(
@@ -359,6 +461,11 @@ def main(
             args.delay,
             args.skip_existing,
         )
+
+    if args.command == "load":
+        if calendar is None and args.date is not None:
+            calendar = XIDXCalendar()
+        return run_load(args.date, args.all, args.data_dir, calendar, db_settings)
 
     if args.command == "db-check":
         return run_db_check(db_settings)

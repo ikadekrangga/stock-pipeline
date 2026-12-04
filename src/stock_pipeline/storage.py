@@ -37,3 +37,11 @@ def write_parquet_atomic(df: pd.DataFrame, path: Path) -> None:
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
+
+
+def list_partition_dates(base_dir: Path) -> list[date]:
+    """Daftar tanggal yang punya file Parquet di raw layer, urut dari terlama."""
+    dates = []
+    for path in base_dir.glob(f"date=*/{PRICES_FILENAME}"):
+        dates.append(date.fromisoformat(path.parent.name.removeprefix("date=")))
+    return sorted(dates)

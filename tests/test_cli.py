@@ -284,3 +284,115 @@ def test_db_check_failure_exits_one_without_leaking_password(monkeypatch, capsys
     out = capsys.readouterr().out
     assert "db_connection_failed" in out
     assert "s3cret" not in out
+
+
+class FakeConnection:
+    """Pengganti koneksi psycopg untuk test CLI load."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+
+@pytest.fixture
+def fake_load(monkeypatch):
+    """Ganti koneksi dan load_partition; catat tanggal yang dimuat."""
+    loaded: list[date] = []
+
+    def load_partition(conn, data_dir, trade_date):
+        loaded.append(trade_date)
+        return 5
+
+    monkeypatch.setattr("stock_pipeline.cli.connect", lambda settings: FakeConnection())
+    monkeypatch.setattr("stock_pipeline.cli.load_partition", load_partition)
+    return loaded
+
+
+def make_partitions(tmp_path, *days: str) -> None:
+    """Buat file Parquet kosong-isi untuk tanggal-tanggal tertentu."""
+    for day in days:
+        path = tmp_path / f"date={day}" / "prices.parquet"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"")
+
+
+def test_load_one_date(fake_load, fake_calendar, capsys, tmp_path):
+    make_partitions(tmp_path, "2026-12-02")
+
+    exit_code = main(
+        ["load", "--date", "2026-12-02", "--data-dir", str(tmp_path)],
+        calendar=fake_calendar,
+        db_settings=DB_SETTINGS,
+    )
+
+    assert exit_code == EXIT_OK
+    assert fake_load == [date(2026, 12, 2)]
+    committed = next(e for e in read_events(capsys) if e["event"] == "load_committed")
+    assert committed["rows"] == 5
+
+
+def test_load_all_dates_in_order(fake_load, capsys, tmp_path):
+    make_partitions(tmp_path, "2026-12-02", "2026-11-27")
+
+    exit_code = main(
+        ["load", "--all", "--data-dir", str(tmp_path)], db_settings=DB_SETTINGS
+    )
+
+    assert exit_code == EXIT_OK
+    assert fake_load == [date(2026, 11, 27), date(2026, 12, 2)]
+
+
+def test_load_skips_non_trading_day(fake_load, capsys, tmp_path):
+    calendar = FakeCalendar(closed_days=WEEKEND)
+
+    exit_code = main(
+        ["load", "--date", "2026-11-29", "--data-dir", str(tmp_path)],
+        calendar=calendar,
+        db_settings=DB_SETTINGS,
+    )
+
+    assert exit_code == EXIT_OK
+    assert fake_load == []
+    assert "non_trading_day_skipped" in event_names(read_events(capsys))
+
+
+def test_load_missing_partition_exits_one(fake_load, fake_calendar, capsys, tmp_path):
+    exit_code = main(
+        ["load", "--date", "2026-12-02", "--data-dir", str(tmp_path)],
+        calendar=fake_calendar,
+        db_settings=DB_SETTINGS,
+    )
+
+    assert exit_code == EXIT_FAILURE
+    assert fake_load == []
+    assert "partition_not_found" in event_names(read_events(capsys))
+
+
+def test_load_database_error_exits_one(monkeypatch, fake_calendar, capsys, tmp_path):
+    make_partitions(tmp_path, "2026-12-02")
+
+    def fail(conn, data_dir, trade_date):
+        raise psycopg.errors.UniqueViolation("duplicate key value")
+
+    monkeypatch.setattr("stock_pipeline.cli.connect", lambda settings: FakeConnection())
+    monkeypatch.setattr("stock_pipeline.cli.load_partition", fail)
+
+    exit_code = main(
+        ["load", "--date", "2026-12-02", "--data-dir", str(tmp_path)],
+        calendar=fake_calendar,
+        db_settings=DB_SETTINGS,
+    )
+
+    assert exit_code == EXIT_FAILURE
+    failed = next(e for e in read_events(capsys) if e["event"] == "load_failed")
+    assert failed["error_type"] == "UniqueViolation"
+
+
+def test_load_requires_date_or_all(capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        main(["load"])
+
+    assert exc_info.value.code == 2
+    assert "one of the arguments --date --all is required" in capsys.readouterr().err

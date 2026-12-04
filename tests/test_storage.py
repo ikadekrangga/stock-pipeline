@@ -7,7 +7,12 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 
-from stock_pipeline.storage import add_metadata, partition_path, write_parquet_atomic
+from stock_pipeline.storage import (
+    add_metadata,
+    list_partition_dates,
+    partition_path,
+    write_parquet_atomic,
+)
 
 TRADE_DATE = date(2026, 12, 2)
 INGESTED_AT = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
@@ -75,3 +80,11 @@ def test_failed_write_keeps_old_file_and_removes_tmp(tmp_path):
 
     assert [p.name for p in path.parent.iterdir()] == ["prices.parquet"]
     assert pd.read_parquet(path)["close"].tolist() == [100.0, 100.0]
+
+
+def test_list_partition_dates_sorted_and_ignores_other_folders(tmp_path):
+    for day in [date(2026, 12, 2), date(2026, 11, 27)]:
+        write_parquet_atomic(make_prices(), partition_path(tmp_path, day))
+    (tmp_path / "date=2026-12-01").mkdir()
+
+    assert list_partition_dates(tmp_path) == [date(2026, 11, 27), date(2026, 12, 2)]
