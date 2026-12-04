@@ -187,3 +187,16 @@ docker compose exec -T postgres psql -U stocks_owner -d stocks < sql/001_create_
 ```
 
 Struktur tabel dijelaskan di `docs/data-model.md`.
+
+### Load ke PostgreSQL
+
+Muat file Parquet raw layer ke `market.raw_prices` (sebagai `stocks_app`):
+
+```bash
+stock-pipeline load --date 2026-12-02   # satu tanggal (hari libur dilewati)
+stock-pipeline load --all               # semua tanggal di data/raw
+```
+
+- Semua tanggal dimuat dalam satu transaksi: kalau satu gagal, tidak ada yang tersimpan.
+- Setelah insert, jumlah baris di database dicocokkan dengan jumlah baris di file sebelum commit.
+- Memuat tanggal yang sudah ada saat ini gagal (`UniqueViolation`) karena primary key `(symbol, trade_date)`.
