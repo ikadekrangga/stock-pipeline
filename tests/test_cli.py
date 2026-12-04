@@ -16,6 +16,7 @@ from stock_pipeline.cli import (
     main,
 )
 from stock_pipeline.config import load_tickers
+from stock_pipeline.runs import PostgresRunRecorder
 from stock_pipeline.settings import DatabaseSettings
 from tests.fakes import FakeCalendar, FakeSource
 
@@ -442,3 +443,81 @@ def test_load_connection_failure_exits_one(monkeypatch, capsys, tmp_path):
 
     assert exit_code == EXIT_FAILURE
     assert "db_connection_failed" in event_names(read_events(capsys))
+
+
+def test_run_is_recorded_with_status_and_rows(
+    fake_source, fake_calendar, run_recorder, capsys, tmp_path
+):
+    exit_code = main(
+        ["extract", "--date", "2026-12-02", "--data-dir", str(tmp_path)],
+        source=fake_source,
+        calendar=fake_calendar,
+    )
+
+    assert exit_code == EXIT_OK
+    [started] = run_recorder.started
+    [finished] = run_recorder.finished
+    assert started["command"] == "extract"
+    assert started["params"] == {"trade_date": date(2026, 12, 2)}
+    assert finished == {
+        "run_id": started["run_id"],
+        "status": "success",
+        "exit_code": EXIT_OK,
+        "rows": len(load_tickers()),
+        "error": None,
+    }
+    run_ids = {entry["run_id"] for entry in read_events(capsys)}
+    assert run_ids == {started["run_id"]}
+
+
+def test_partial_run_is_recorded_as_partial(fake_calendar, run_recorder, tmp_path):
+    source = FakeSource(empty_symbols={"TLKM.JK"})
+
+    main(
+        ["extract", "--date", "2026-12-02", "--data-dir", str(tmp_path)],
+        source=source,
+        calendar=fake_calendar,
+    )
+
+    [finished] = run_recorder.finished
+    assert finished["status"] == "partial"
+    assert finished["exit_code"] == EXIT_PARTIAL
+    assert finished["rows"] == len(load_tickers()) - 1
+
+
+def test_crashed_run_is_recorded_as_crashed(fake_calendar, run_recorder, tmp_path):
+    source = FakeSource()
+    source.fetch_daily_prices = lambda symbol, trade_date: 1 / 0
+
+    with pytest.raises(ZeroDivisionError):
+        main(
+            ["extract", "--date", "2026-12-02", "--data-dir", str(tmp_path)],
+            source=source,
+            calendar=fake_calendar,
+        )
+
+    [finished] = run_recorder.finished
+    assert finished["status"] == "crashed"
+    assert finished["exit_code"] is None
+    assert finished["error"].startswith("ZeroDivisionError")
+
+
+def test_recording_failure_does_not_change_exit_code(
+    monkeypatch, fake_source, fake_calendar, capsys, tmp_path
+):
+    def refuse(settings):
+        raise psycopg.OperationalError("connection refused")
+
+    monkeypatch.setattr("stock_pipeline.runs.connect", refuse)
+
+    exit_code = main(
+        ["extract", "--date", "2026-12-02", "--data-dir", str(tmp_path)],
+        source=fake_source,
+        calendar=fake_calendar,
+        run_recorder=PostgresRunRecorder(DB_SETTINGS),
+    )
+
+    assert exit_code == EXIT_OK
+    names = event_names(read_events(capsys))
+    assert names.count("run_record_failed") == 1
+    assert names[-1] == "run_finished"

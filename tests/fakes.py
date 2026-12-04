@@ -62,3 +62,25 @@ class FakeCalendar:
     def is_trading_day(self, day: date) -> bool:
         """Kembalikan False hanya untuk tanggal di closed_days."""
         return day not in self.closed_days
+
+
+class FakeRunRecorder:
+    """Pencatat run di memori, untuk memeriksa apa yang dicatat."""
+
+    def __init__(self) -> None:
+        self.started: list[dict] = []
+        self.finished: list[dict] = []
+
+    def start(self, run_id, command, params, started_at) -> None:
+        self.started.append({"run_id": run_id, "command": command, "params": params})
+
+    def finish(self, run_id, status, exit_code, rows, error, finished_at) -> None:
+        self.finished.append(
+            {
+                "run_id": run_id,
+                "status": status,
+                "exit_code": exit_code,
+                "rows": rows,
+                "error": error,
+            }
+        )

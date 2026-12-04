@@ -30,3 +30,26 @@ Salinan raw layer di PostgreSQL. Isinya sama dengan file Parquet di `data/raw/`,
 - `volume` memakai `BIGINT` karena volume harian bisa melebihi batas `INTEGER` (sekitar 2,1 miliar).
 - Hanya kolom identitas dan asal-usul yang `NOT NULL`. Raw layer menyimpan apa adanya dari sumber, termasuk nilai kosong.
 - File `sql/` yang sudah dijalankan tidak diubah. Perubahan struktur ditulis di file baru bernomor berikutnya.
+
+## market.pipeline_runs
+
+Audit log: satu baris per eksekusi perintah `stock-pipeline` (extract, backfill, load, db-check). Dibuat oleh `sql/003_create_pipeline_runs.sql`.
+
+| Kolom | Tipe | Keterangan |
+|---|---|---|
+| `run_id` | `UUID` (PK) | sama dengan `run_id` di log JSON, file Parquet, dan `raw_prices.run_id` |
+| `command` | `TEXT` | `extract`, `backfill`, `load`, atau `db-check` |
+| `status` | `TEXT` | `running`, lalu `success`, `partial`, `failed`, atau `crashed` |
+| `params` | `JSONB` | argumen perintah |
+| `hostname` | `TEXT` | mesin yang menjalankan run |
+| `started_at`, `finished_at` | `TIMESTAMPTZ` | `finished_at` kosong selama `running` (dijaga CHECK) |
+| `exit_code` | `INTEGER` | kosong kalau `crashed` |
+| `rows_written` | `BIGINT` | baris yang ditulis (Parquet untuk extract/backfill, `raw_prices` untuk load) |
+| `error` | `TEXT` | pesan exception untuk run `crashed` |
+
+### Keputusan desain
+
+- Pencatatan bersifat best-effort: kalau database tidak bisa dihubungi, pipeline tetap berjalan dan mencatat satu peringatan `run_record_failed`.
+- Pencatatan memakai koneksi sendiri (autocommit), terpisah dari transaksi data, sehingga tetap tersimpan saat load di-rollback.
+- `raw_prices.run_id` tidak dibuat foreign key ke tabel ini, karena run tanpa catatan (database mati, data lama) tetap harus bisa dimuat.
+- Run yang mati mendadak (Ctrl+C, kill, VM mati) tertinggal berstatus `running`. Deteksi dengan `WHERE status = 'running' AND started_at < now() - interval '1 hour'`.
