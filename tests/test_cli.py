@@ -5,6 +5,7 @@ from datetime import date
 from importlib.metadata import version
 
 import pandas as pd
+import psycopg
 import pytest
 
 from stock_pipeline.cli import (
@@ -15,7 +16,10 @@ from stock_pipeline.cli import (
     main,
 )
 from stock_pipeline.config import load_tickers
+from stock_pipeline.settings import DatabaseSettings
 from tests.fakes import FakeCalendar, FakeSource
+
+DB_SETTINGS = DatabaseSettings(_env_file=None, user="app", password="s3cret")
 
 
 def read_events(capsys) -> list[dict]:
@@ -252,3 +256,31 @@ def test_backfill_rejects_invalid_range(capsys, start, end, message):
 
     assert exc_info.value.code == 2
     assert message in capsys.readouterr().err
+
+
+def test_db_check_logs_ok(monkeypatch, capsys):
+    monkeypatch.setattr(
+        "stock_pipeline.cli.check_connection",
+        lambda settings: {"current_user": "app", "server_version": "18.1"},
+    )
+
+    exit_code = main(["db-check"], db_settings=DB_SETTINGS)
+
+    assert exit_code == EXIT_OK
+    ok = next(e for e in read_events(capsys) if e["event"] == "db_connection_ok")
+    assert ok["server_version"] == "18.1"
+    assert ok["user"] == "app"
+
+
+def test_db_check_failure_exits_one_without_leaking_password(monkeypatch, capsys):
+    def refuse(settings):
+        raise psycopg.OperationalError("password authentication failed")
+
+    monkeypatch.setattr("stock_pipeline.cli.check_connection", refuse)
+
+    exit_code = main(["db-check"], db_settings=DB_SETTINGS)
+
+    assert exit_code == EXIT_FAILURE
+    out = capsys.readouterr().out
+    assert "db_connection_failed" in out
+    assert "s3cret" not in out
