@@ -14,12 +14,34 @@ from stock_pipeline.storage import partition_path
 LOAD_COLUMNS = [*PRICE_COLUMNS, "source", "run_id", "ingested_at"]
 PRICE_QUANTUM = Decimal("0.0001")
 
-INSERT_SQL = """
+UPSERT_SQL = """
     INSERT INTO market.raw_prices (
         trade_date, symbol, open, high, low, close, adj_close, volume,
         dividends, stock_splits, source, run_id, ingested_at
     )
     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    ON CONFLICT (symbol, trade_date) DO UPDATE SET
+        open = EXCLUDED.open,
+        high = EXCLUDED.high,
+        low = EXCLUDED.low,
+        close = EXCLUDED.close,
+        adj_close = EXCLUDED.adj_close,
+        volume = EXCLUDED.volume,
+        dividends = EXCLUDED.dividends,
+        stock_splits = EXCLUDED.stock_splits,
+        source = EXCLUDED.source,
+        run_id = EXCLUDED.run_id,
+        ingested_at = EXCLUDED.ingested_at,
+        loaded_at = now()
+    WHERE (
+        raw_prices.open, raw_prices.high, raw_prices.low, raw_prices.close,
+        raw_prices.adj_close, raw_prices.volume, raw_prices.dividends,
+        raw_prices.stock_splits, raw_prices.source
+    ) IS DISTINCT FROM (
+        EXCLUDED.open, EXCLUDED.high, EXCLUDED.low, EXCLUDED.close,
+        EXCLUDED.adj_close, EXCLUDED.volume, EXCLUDED.dividends,
+        EXCLUDED.stock_splits, EXCLUDED.source
+    )
 """
 
 COUNT_SQL = "SELECT count(*) FROM market.raw_prices WHERE trade_date = %s"
@@ -59,10 +81,10 @@ def to_record(row: dict) -> tuple:
 
 
 def load_partition(conn: psycopg.Connection, data_dir: Path, trade_date: date) -> int:
-    """Muat satu tanggal ke raw_prices, lalu cocokkan jumlah barisnya."""
+    """Upsert satu tanggal ke raw_prices, lalu cocokkan jumlah barisnya."""
     records = to_records(read_partition(data_dir, trade_date))
     with conn.cursor() as cur:
-        cur.executemany(INSERT_SQL, records)
+        cur.executemany(UPSERT_SQL, records)
         cur.execute(COUNT_SQL, (trade_date,))
         (in_db,) = cur.fetchone()
     if in_db != len(records):

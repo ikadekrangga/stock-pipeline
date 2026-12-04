@@ -7,7 +7,13 @@ from decimal import Decimal
 import pandas as pd
 import pytest
 
-from stock_pipeline.load import read_partition, to_record, to_records
+from stock_pipeline.load import (
+    LOAD_COLUMNS,
+    UPSERT_SQL,
+    read_partition,
+    to_record,
+    to_records,
+)
 from stock_pipeline.storage import add_metadata, partition_path, write_parquet_atomic
 from tests.fakes import FakeSource
 
@@ -84,3 +90,10 @@ def test_round_trip_from_parquet(tmp_path):
     assert records[0][0] == TRADE_DATE
     assert records[0][5] == Decimal("105.0000")
     assert records[0][12] == INGESTED_AT
+
+
+def test_upsert_updates_every_non_key_column():
+    assert "ON CONFLICT (symbol, trade_date)" in UPSERT_SQL
+    for column in LOAD_COLUMNS:
+        if column not in {"symbol", "trade_date"}:
+            assert f"{column} = EXCLUDED.{column}" in UPSERT_SQL
