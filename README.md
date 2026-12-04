@@ -137,3 +137,23 @@ docker compose down           # hentikan; data tetap ada di volume
 - Port hanya terbuka di `127.0.0.1:5432` (Docker melewati aturan ufw, jadi port tidak boleh dipublikasikan ke semua alamat).
 - `POSTGRES_*` di `.env` hanya dipakai saat volume masih kosong. Mengubahnya setelah itu tidak mengubah database yang sudah ada.
 - `docker compose down -v` ikut menghapus volume: **seluruh data hilang**.
+
+### Konfigurasi koneksi aplikasi
+
+Kode Python membaca koneksi database dari environment variable `DB_*`, atau dari `.env` kalau variabelnya tidak ada:
+
+| Variabel | Default | Keterangan |
+|---|---|---|
+| `DB_HOST` | `127.0.0.1` | alamat server |
+| `DB_PORT` | `5432` | port |
+| `DB_NAME` | `stocks` | nama database |
+| `DB_USER` | (wajib) | user yang dipakai aplikasi |
+| `DB_PASSWORD` | (wajib) | password user tersebut |
+
+Cek koneksi:
+
+```bash
+stock-pipeline db-check
+```
+
+Password tidak pernah dicetak ke log. Kalau password pernah ter-commit atau tercetak, ganti password-nya.

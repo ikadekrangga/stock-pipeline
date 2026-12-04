@@ -11,9 +11,14 @@ from importlib.metadata import version
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import psycopg
+from pydantic import ValidationError
+
 from stock_pipeline.config import load_tickers
+from stock_pipeline.db import check_connection
 from stock_pipeline.extract import extract_prices
 from stock_pipeline.logging_config import configure_logging, run_id_var
+from stock_pipeline.settings import DatabaseSettings
 from stock_pipeline.sources import PriceSource, YFinanceSource
 from stock_pipeline.storage import (
     DEFAULT_RAW_DIR,
@@ -116,6 +121,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Lewati tanggal yang file Parquet-nya sudah ada.",
     )
+
+    subparsers.add_parser(
+        "db-check",
+        help="Cek koneksi ke PostgreSQL memakai kredensial dari .env.",
+    )
+
     return parser
 
 
@@ -173,6 +184,40 @@ def run_backfill(
         start=start,
         end=end,
     )
+
+
+def run_db_check(settings: DatabaseSettings | None) -> int:
+    """Cek apakah kredensial database bisa dipakai untuk terhubung."""
+    return run_command("db-check", lambda run_id: _db_check(settings))
+
+
+def _db_check(settings: DatabaseSettings | None) -> int:
+    """Isi utama db-check: muat pengaturan, hubungkan, catat hasilnya."""
+    if settings is None:
+        try:
+            settings = DatabaseSettings()
+        except ValidationError as exc:
+            problems = [
+                {"field": ".".join(map(str, err["loc"])), "error": err["msg"]}
+                for err in exc.errors(include_input=False)
+            ]
+            logger.error("db_settings_invalid", extra={"problems": problems})
+            return EXIT_FAILURE
+
+    target = {
+        "host": settings.host,
+        "port": settings.port,
+        "database": settings.name,
+        "user": settings.user,
+    }
+    try:
+        info = check_connection(settings)
+    except psycopg.OperationalError as exc:
+        logger.error("db_connection_failed", extra={**target, "error": str(exc)})
+        return EXIT_FAILURE
+
+    logger.info("db_connection_ok", extra={**target, **info})
+    return EXIT_OK
 
 
 def _extract_and_save(
@@ -284,6 +329,7 @@ def main(
     argv: list[str] | None = None,
     source: PriceSource | None = None,
     calendar: TradingCalendar | None = None,
+    db_settings: DatabaseSettings | None = None,
 ) -> int:
     """Titik masuk CLI. Kembalikan exit code."""
     parser = build_parser()
@@ -313,6 +359,9 @@ def main(
             args.delay,
             args.skip_existing,
         )
+
+    if args.command == "db-check":
+        return run_db_check(db_settings)
 
     parser.print_help()
     return EXIT_OK
