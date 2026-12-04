@@ -268,7 +268,7 @@ def _load(
     calendar: TradingCalendar,
     settings: DatabaseSettings | None,
 ) -> int:
-    """Isi utama load: tentukan tanggal, lalu muat semuanya dalam satu koneksi."""
+    """Isi utama load: satu koneksi, satu transaksi per tanggal."""
     if load_all:
         dates = list_partition_dates(data_dir)
     elif not calendar.is_trading_day(trade_date):
@@ -291,22 +291,44 @@ def _load(
     if settings is None:
         return EXIT_FAILURE
 
+    exit_codes = []
     total = 0
     try:
         with connect(settings) as conn:
             for day in dates:
-                rows = load_partition(conn, data_dir, day)
+                try:
+                    with conn.transaction():
+                        rows = load_partition(conn, data_dir, day)
+                except (psycopg.Error, LoadMismatchError) as exc:
+                    logger.error(
+                        "partition_load_failed",
+                        extra={
+                            "trade_date": day,
+                            "error_type": type(exc).__name__,
+                            "error": str(exc),
+                        },
+                    )
+                    exit_codes.append(EXIT_FAILURE)
+                    continue
                 total += rows
+                exit_codes.append(EXIT_OK)
                 logger.info("partition_loaded", extra={"trade_date": day, "rows": rows})
-    except (psycopg.Error, LoadMismatchError) as exc:
+    except psycopg.OperationalError as exc:
         logger.error(
-            "load_failed",
+            "db_connection_failed",
             extra={"error_type": type(exc).__name__, "error": str(exc)},
         )
         return EXIT_FAILURE
 
-    logger.info("load_committed", extra={"dates": len(dates), "rows": total})
-    return EXIT_OK
+    logger.info(
+        "load_summary",
+        extra={
+            "dates_ok": exit_codes.count(EXIT_OK),
+            "dates_failed": exit_codes.count(EXIT_FAILURE),
+            "rows": total,
+        },
+    )
+    return combine_exit_codes(exit_codes)
 
 
 def _load_db_settings() -> DatabaseSettings | None:

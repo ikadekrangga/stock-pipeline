@@ -62,6 +62,12 @@ def test_to_record_turns_missing_values_into_none():
     assert record[7] is None
 
 
+def test_to_record_turns_missing_text_into_none():
+    record = to_record(make_row(source=float("nan")))
+
+    assert record[10] is None
+
+
 def test_to_record_accepts_numpy_numbers():
     numpy_close = pd.Series([6175.0]).iloc[0]
     numpy_volume = pd.Series([5]).iloc[0]

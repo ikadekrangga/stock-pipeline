@@ -8,7 +8,11 @@ APPLICATION_NAME = "stock-pipeline"
 
 
 def connect(settings: DatabaseSettings) -> psycopg.Connection:
-    """Buka Koneksi baru ke POSTGRESQL."""
+    """Buka koneksi baru ke PostgreSQL memakai pengaturan yang diberikan.
+
+    Koneksi memakai autocommit: setiap transaksi dibuka secara eksplisit
+    dengan `with conn.transaction():`.
+    """
     return psycopg.connect(
         host=settings.host,
         port=settings.port,
@@ -17,6 +21,7 @@ def connect(settings: DatabaseSettings) -> psycopg.Connection:
         password=settings.password.get_secret_value(),
         connect_timeout=settings.connect_timeout,
         application_name=APPLICATION_NAME,
+        autocommit=True,
     )
 
 

@@ -65,7 +65,7 @@ def to_record(row: dict) -> tuple:
     """Ubah satu baris menjadi tuple yang siap dikirim ke PostgreSQL."""
     return (
         _to_date(row["trade_date"]),
-        row["symbol"],
+        _to_text(row["symbol"]),
         _to_decimal(row["open"]),
         _to_decimal(row["high"]),
         _to_decimal(row["low"]),
@@ -74,7 +74,7 @@ def to_record(row: dict) -> tuple:
         _to_int(row["volume"]),
         _to_decimal(row["dividends"]),
         _to_decimal(row["stock_splits"]),
-        row["source"],
+        _to_text(row["source"]),
         uuid.UUID(row["run_id"]),
         _to_aware_datetime(row["ingested_at"]),
     )
@@ -92,6 +92,13 @@ def load_partition(conn: psycopg.Connection, data_dir: Path, trade_date: date) -
             f"{trade_date}: {len(records)} row(s) in file but {in_db} in database"
         )
     return len(records)
+
+
+def _to_text(value: object) -> str | None:
+    """Teks apa adanya; NaN atau None → None (NULL di database)."""
+    if pd.isna(value):
+        return None
+    return str(value)
 
 
 def _to_decimal(value: object) -> Decimal | None:

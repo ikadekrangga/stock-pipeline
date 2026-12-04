@@ -295,6 +295,9 @@ class FakeConnection:
     def __exit__(self, *exc_info):
         return False
 
+    def transaction(self):
+        return self
+
 
 @pytest.fixture
 def fake_load(monkeypatch):
@@ -329,8 +332,8 @@ def test_load_one_date(fake_load, fake_calendar, capsys, tmp_path):
 
     assert exit_code == EXIT_OK
     assert fake_load == [date(2026, 12, 2)]
-    committed = next(e for e in read_events(capsys) if e["event"] == "load_committed")
-    assert committed["rows"] == 5
+    summary = next(e for e in read_events(capsys) if e["event"] == "load_summary")
+    assert summary["rows"] == 5
 
 
 def test_load_all_dates_in_order(fake_load, capsys, tmp_path):
@@ -386,7 +389,9 @@ def test_load_database_error_exits_one(monkeypatch, fake_calendar, capsys, tmp_p
     )
 
     assert exit_code == EXIT_FAILURE
-    failed = next(e for e in read_events(capsys) if e["event"] == "load_failed")
+    failed = next(
+        e for e in read_events(capsys) if e["event"] == "partition_load_failed"
+    )
     assert failed["error_type"] == "UniqueViolation"
 
 
@@ -396,3 +401,44 @@ def test_load_requires_date_or_all(capsys):
 
     assert exc_info.value.code == 2
     assert "one of the arguments --date --all is required" in capsys.readouterr().err
+
+
+def test_load_continues_after_failed_date_and_exits_three(
+    monkeypatch, capsys, tmp_path
+):
+    make_partitions(tmp_path, "2026-11-27", "2026-11-30", "2026-12-01")
+    loaded: list[date] = []
+
+    def load_partition(conn, data_dir, trade_date):
+        if trade_date == date(2026, 11, 30):
+            raise psycopg.errors.NotNullViolation("null value in column")
+        loaded.append(trade_date)
+        return 5
+
+    monkeypatch.setattr("stock_pipeline.cli.connect", lambda settings: FakeConnection())
+    monkeypatch.setattr("stock_pipeline.cli.load_partition", load_partition)
+
+    exit_code = main(
+        ["load", "--all", "--data-dir", str(tmp_path)], db_settings=DB_SETTINGS
+    )
+
+    assert exit_code == EXIT_PARTIAL
+    assert loaded == [date(2026, 11, 27), date(2026, 12, 1)]
+    summary = next(e for e in read_events(capsys) if e["event"] == "load_summary")
+    assert summary == {**summary, "dates_ok": 2, "dates_failed": 1, "rows": 10}
+
+
+def test_load_connection_failure_exits_one(monkeypatch, capsys, tmp_path):
+    make_partitions(tmp_path, "2026-12-02")
+
+    def refuse(settings):
+        raise psycopg.OperationalError("connection refused")
+
+    monkeypatch.setattr("stock_pipeline.cli.connect", refuse)
+
+    exit_code = main(
+        ["load", "--all", "--data-dir", str(tmp_path)], db_settings=DB_SETTINGS
+    )
+
+    assert exit_code == EXIT_FAILURE
+    assert "db_connection_failed" in event_names(read_events(capsys))
