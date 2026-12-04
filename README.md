@@ -203,3 +203,16 @@ stock-pipeline load --all               # semua tanggal di data/raw
 - Load idempoten (upsert dengan `ON CONFLICT (symbol, trade_date) DO UPDATE`): menjalankan ulang tidak menambah baris. Nilai yang berbeda dari file diperbarui; baris yang sama persis tidak ditulis ulang.
 - Kalau database berisi saham yang tidak ada di file untuk tanggal yang sama, load gagal (`LoadMismatchError`) dan tidak ada yang tersimpan.
 - Setiap tanggal dimuat dalam transaksinya sendiri: semua baris tanggal itu tersimpan, atau tidak sama sekali. Kalau satu tanggal gagal, tanggal lain tetap tersimpan dan exit code `3`.
+
+docker compose exec -T postgres psql -U stocks_owner -d stocks < sql/003_create_pipeline_runs.sql
+
+### Riwayat run
+
+Setiap perintah dicatat di `market.pipeline_runs` (status, waktu, jumlah baris). Contoh:
+
+```sql
+SELECT command, status, rows_written, started_at, finished_at - started_at AS duration
+FROM market.pipeline_runs
+ORDER BY started_at DESC
+LIMIT 10;
+```

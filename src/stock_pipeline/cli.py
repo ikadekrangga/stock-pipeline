@@ -19,6 +19,13 @@ from stock_pipeline.db import check_connection, connect
 from stock_pipeline.extract import extract_prices
 from stock_pipeline.load import LoadMismatchError, load_partition
 from stock_pipeline.logging_config import configure_logging, run_id_var
+from stock_pipeline.runs import (
+    STATUS_BY_EXIT_CODE,
+    STATUS_CRASHED,
+    PostgresRunRecorder,
+    RunContext,
+    RunRecorder,
+)
 from stock_pipeline.settings import DatabaseSettings
 from stock_pipeline.sources import PriceSource, YFinanceSource
 from stock_pipeline.storage import (
@@ -123,6 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Lewati tanggal yang file Parquet-nya sudah ada.",
     )
+
     load_parser = subparsers.add_parser(
         "load",
         help="Muat file Parquet raw layer ke tabel market.raw_prices.",
@@ -149,26 +157,49 @@ def build_parser() -> argparse.ArgumentParser:
         "db-check",
         help="Cek koneksi ke PostgreSQL memakai kredensial dari .env.",
     )
-
     return parser
 
 
-def run_command(command: str, body: Callable[[str], int], **fields: object) -> int:
-    """Bingkai satu run: buat run_id, catat awal, akhir, durasi, dan crash."""
-    run_id = uuid.uuid4().hex
-    token = run_id_var.set(run_id)
+def run_command(
+    command: str,
+    body: Callable[[RunContext], int],
+    recorder: RunRecorder,
+    **fields: object,
+) -> int:
+    """Bingkai satu run: run_id, log awal/akhir, durasi, dan catatan pipeline_runs."""
+    run = RunContext(run_id=uuid.uuid4().hex)
+    token = run_id_var.set(run.run_id)
     started = time.perf_counter()
     logger.info("run_started", extra={"command": command, **fields})
+    recorder.start(run.run_id, command, fields, datetime.now(UTC))
     try:
-        exit_code = body(run_id)
+        exit_code = body(run)
+    except Exception as exc:
+        logger.exception("run_crashed", extra={"duration_ms": _elapsed_ms(started)})
+        recorder.finish(
+            run.run_id,
+            STATUS_CRASHED,
+            None,
+            run.rows,
+            f"{type(exc).__name__}: {exc}"[:1000],
+            datetime.now(UTC),
+        )
+        raise
+    else:
+        status = STATUS_BY_EXIT_CODE.get(exit_code, "failed")
         logger.info(
             "run_finished",
-            extra={"exit_code": exit_code, "duration_ms": _elapsed_ms(started)},
+            extra={
+                "exit_code": exit_code,
+                "status": status,
+                "rows": run.rows,
+                "duration_ms": _elapsed_ms(started),
+            },
+        )
+        recorder.finish(
+            run.run_id, status, exit_code, run.rows, None, datetime.now(UTC)
         )
         return exit_code
-    except Exception:
-        logger.exception("run_crashed", extra={"duration_ms": _elapsed_ms(started)})
-        raise
     finally:
         run_id_var.reset(token)
 
@@ -178,13 +209,13 @@ def run_extract(
     source: PriceSource,
     calendar: TradingCalendar,
     data_dir: Path,
+    recorder: RunRecorder,
 ) -> int:
     """Jalankan extract untuk satu tanggal."""
     return run_command(
         "extract",
-        lambda run_id: _extract_and_save(
-            trade_date, source, calendar, data_dir, run_id
-        ),
+        lambda run: _extract_and_save(trade_date, source, calendar, data_dir, run),
+        recorder,
         trade_date=trade_date,
     )
 
@@ -197,37 +228,30 @@ def run_backfill(
     data_dir: Path,
     delay: float,
     skip_existing: bool,
+    recorder: RunRecorder,
 ) -> int:
     """Jalankan extract untuk setiap hari bursa dalam rentang tanggal."""
     return run_command(
         "backfill",
-        lambda run_id: _backfill(
-            start, end, source, calendar, data_dir, delay, skip_existing, run_id
+        lambda run: _backfill(
+            start, end, source, calendar, data_dir, delay, skip_existing, run
         ),
+        recorder,
         start=start,
         end=end,
     )
 
 
-def run_db_check(settings: DatabaseSettings | None) -> int:
+def run_db_check(settings: DatabaseSettings | None, recorder: RunRecorder) -> int:
     """Cek apakah kredensial database bisa dipakai untuk terhubung."""
-    return run_command("db-check", lambda run_id: _db_check(settings))
+    return run_command("db-check", lambda run: _db_check(settings), recorder)
 
 
 def _db_check(settings: DatabaseSettings | None) -> int:
     """Isi utama db-check: muat pengaturan, hubungkan, catat hasilnya."""
+    settings = settings or _load_db_settings()
     if settings is None:
-        try:
-            settings = settings or _load_db_settings()
-            if settings is None:
-                return EXIT_FAILURE
-        except ValidationError as exc:
-            problems = [
-                {"field": ".".join(map(str, err["loc"])), "error": err["msg"]}
-                for err in exc.errors(include_input=False)
-            ]
-            logger.error("db_settings_invalid", extra={"problems": problems})
-            return EXIT_FAILURE
+        return EXIT_FAILURE
 
     target = {
         "host": settings.host,
@@ -251,11 +275,13 @@ def run_load(
     data_dir: Path,
     calendar: TradingCalendar,
     settings: DatabaseSettings | None,
+    recorder: RunRecorder,
 ) -> int:
     """Muat raw layer ke PostgreSQL untuk satu tanggal atau semua tanggal."""
     return run_command(
         "load",
-        lambda run_id: _load(trade_date, load_all, data_dir, calendar, settings),
+        lambda run: _load(trade_date, load_all, data_dir, calendar, settings, run),
+        recorder,
         trade_date=trade_date,
         load_all=load_all,
     )
@@ -267,6 +293,7 @@ def _load(
     data_dir: Path,
     calendar: TradingCalendar,
     settings: DatabaseSettings | None,
+    run: RunContext,
 ) -> int:
     """Isi utama load: satu koneksi, satu transaksi per tanggal."""
     if load_all:
@@ -311,6 +338,7 @@ def _load(
                     exit_codes.append(EXIT_FAILURE)
                     continue
                 total += rows
+                run.add_rows(rows)
                 exit_codes.append(EXIT_OK)
                 logger.info("partition_loaded", extra={"trade_date": day, "rows": rows})
     except psycopg.OperationalError as exc:
@@ -349,7 +377,7 @@ def _extract_and_save(
     source: PriceSource,
     calendar: TradingCalendar,
     data_dir: Path,
-    run_id: str,
+    run: RunContext,
 ) -> int:
     """Isi utama extract: cek kalender, ambil harga, simpan Parquet."""
     if not calendar.is_trading_day(trade_date):
@@ -366,11 +394,12 @@ def _extract_and_save(
     raw = add_metadata(
         result.prices,
         source_name=source.name,
-        run_id=run_id,
+        run_id=run.run_id,
         ingested_at=datetime.now(UTC),
     )
     path = partition_path(data_dir, trade_date)
     write_parquet_atomic(raw, path)
+    run.add_rows(len(raw))
     logger.info(
         "parquet_saved",
         extra={
@@ -393,7 +422,7 @@ def _backfill(
     data_dir: Path,
     delay: float,
     skip_existing: bool,
-    run_id: str,
+    run: RunContext,
 ) -> int:
     """Isi utama backfill: loop hari bursa dengan jeda antar tanggal."""
     days = trading_days_between(calendar, start, end)
@@ -408,7 +437,7 @@ def _backfill(
         if fetched_any:
             time.sleep(delay)
         fetched_any = True
-        exit_codes.append(_extract_and_save(day, source, calendar, data_dir, run_id))
+        exit_codes.append(_extract_and_save(day, source, calendar, data_dir, run))
 
     logger.info(
         "backfill_summary",
@@ -449,16 +478,23 @@ def _validate_backfill_args(
         parser.error("--delay must be zero or positive")
 
 
+def default_run_recorder(settings: DatabaseSettings | None) -> RunRecorder:
+    """Pencatat run bawaan: tabel market.pipeline_runs di PostgreSQL."""
+    return PostgresRunRecorder(settings)
+
+
 def main(
     argv: list[str] | None = None,
     source: PriceSource | None = None,
     calendar: TradingCalendar | None = None,
     db_settings: DatabaseSettings | None = None,
+    run_recorder: RunRecorder | None = None,
 ) -> int:
     """Titik masuk CLI. Kembalikan exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
     configure_logging(args.log_level)
+    recorder = run_recorder or default_run_recorder(db_settings)
 
     if args.command == "extract":
         trade_date = args.date or today_in_jakarta()
@@ -466,7 +502,7 @@ def main(
             source = YFinanceSource()
         if calendar is None:
             calendar = XIDXCalendar()
-        return run_extract(trade_date, source, calendar, args.data_dir)
+        return run_extract(trade_date, source, calendar, args.data_dir, recorder)
 
     if args.command == "backfill":
         _validate_backfill_args(parser, args)
@@ -482,15 +518,18 @@ def main(
             args.data_dir,
             args.delay,
             args.skip_existing,
+            recorder,
         )
 
     if args.command == "load":
         if calendar is None and args.date is not None:
             calendar = XIDXCalendar()
-        return run_load(args.date, args.all, args.data_dir, calendar, db_settings)
+        return run_load(
+            args.date, args.all, args.data_dir, calendar, db_settings, recorder
+        )
 
     if args.command == "db-check":
-        return run_db_check(db_settings)
+        return run_db_check(db_settings, recorder)
 
     parser.print_help()
     return EXIT_OK
