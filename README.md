@@ -120,3 +120,20 @@ stock-pipeline backfill --start 2026-11-01 --end 2026-11-30
 - `--skip-existing`: lewati tanggal yang file Parquet-nya sudah ada; dipakai untuk melanjutkan backfill yang terputus. Tanpa opsi ini, tanggal yang sudah ada diambil ulang dan ditimpa (aman karena idempoten).
 - Rentang maksimal 366 hari, `--end` tidak boleh di masa depan. Untuk backfill lebih panjang, jalankan per tahun.
 - Satu backfill = satu `run_id`. Exit code: `0` semua tanggal sukses, `1` semua gagal, `3` campuran.
+
+## Database lokal (PostgreSQL)
+
+PostgreSQL 18 berjalan di Docker lewat `compose.yaml`. Data disimpan di named volume `stock-pipeline_pgdata`, jadi container bisa dihapus dan dibuat ulang tanpa kehilangan data.
+
+```bash
+cp .env.example .env          # lalu isi POSTGRES_PASSWORD (mis. hasil: openssl rand -hex 24)
+chmod 600 .env
+docker compose up -d          # jalankan
+docker compose ps             # tunggu sampai (healthy)
+docker compose exec postgres psql -U postgres -d stocks   # masuk psql
+docker compose down           # hentikan; data tetap ada di volume
+```
+
+- Port hanya terbuka di `127.0.0.1:5432` (Docker melewati aturan ufw, jadi port tidak boleh dipublikasikan ke semua alamat).
+- `POSTGRES_*` di `.env` hanya dipakai saat volume masih kosong. Mengubahnya setelah itu tidak mengubah database yang sudah ada.
+- `docker compose down -v` ikut menghapus volume: **seluruh data hilang**.
