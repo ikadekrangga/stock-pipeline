@@ -179,3 +179,11 @@ docker compose exec postgres psql -U postgres -d stocks
 \password stocks_owner
 \password stocks_app
 ```
+
+Buat tabel (dijalankan sebagai `stocks_owner`, idempoten):
+
+```bash
+docker compose exec -T postgres psql -U stocks_owner -d stocks < sql/001_create_raw.sql
+```
+
+Struktur tabel dijelaskan di `docs/data-model.md`.
