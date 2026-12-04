@@ -202,3 +202,4 @@ stock-pipeline load --all               # semua tanggal di data/raw
 - Memuat tanggal yang sudah ada saat ini gagal (`UniqueViolation`) karena primary key `(symbol, trade_date)`.
 - Load idempoten (upsert dengan `ON CONFLICT (symbol, trade_date) DO UPDATE`): menjalankan ulang tidak menambah baris. Nilai yang berbeda dari file diperbarui; baris yang sama persis tidak ditulis ulang.
 - Kalau database berisi saham yang tidak ada di file untuk tanggal yang sama, load gagal (`LoadMismatchError`) dan tidak ada yang tersimpan.
+- Setiap tanggal dimuat dalam transaksinya sendiri: semua baris tanggal itu tersimpan, atau tidak sama sekali. Kalau satu tanggal gagal, tanggal lain tetap tersimpan dan exit code `3`.
