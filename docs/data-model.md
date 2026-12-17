@@ -53,3 +53,17 @@ Audit log: satu baris per eksekusi perintah `stock-pipeline` (extract, backfill,
 - Pencatatan memakai koneksi sendiri (autocommit), terpisah dari transaksi data, sehingga tetap tersimpan saat load di-rollback.
 - `raw_prices.run_id` tidak dibuat foreign key ke tabel ini, karena run tanpa catatan (database mati, data lama) tetap harus bisa dimuat.
 - Run yang mati mendadak (Ctrl+C, kill, VM mati) tertinggal berstatus `running`. Deteksi dengan `WHERE status = 'running' AND started_at < now() - interval '1 hour'`.
+
+
+## market.stg_prices (view)
+
+Staging layer: harga harian bersih dari `raw_prices`. Dibuat oleh `sql/transform/01_stg_prices.sql`. Semua perhitungan analitik membaca dari view ini, bukan dari `raw_prices`.
+
+- **Grain:** satu baris per `symbol` per `trade_date`.
+- **Deduplikasi:** `ROW_NUMBER()` per `(symbol, trade_date)`, versi dengan `loaded_at` (lalu `ingested_at`) terbaru yang dipakai.
+- **Aturan kualitas** (baris yang melanggar tidak muncul di view, tetapi tetap ada di `raw_prices`):
+  - `open`, `high`, `low`, `close` lebih dari 0 (sekaligus tidak `NULL`);
+  - `high` ≥ `open`, `close`, `low` dan `low` ≤ `open`, `close`, `high`;
+  - `volume` ≥ 0 (sekaligus tidak `NULL`).
+- **Kolom tambahan:** `ticker` (simbol tanpa `.JK`). `dividends` dan `stock_splits` yang kosong diisi 0.
+- **Hak akses:** `stocks_app` hanya `SELECT`.
