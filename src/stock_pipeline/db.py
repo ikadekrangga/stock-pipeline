@@ -31,4 +31,4 @@ def check_connection(settings: DatabaseSettings) -> dict[str, str]:
         current_user, server_version = conn.execute(
             "SELECT current_user,   current_setting('server_version')"
         ).fetchone()
-    return {"current user": current_user, "server version": server_version}
+    return {"current_user": current_user, "server_version": server_version}
