@@ -89,3 +89,24 @@ Catatan:
 - `adj_close` sengaja tidak dipakai karena Yahoo menyesuaikannya mundur
   setiap ada dividen/split baru, sehingga tidak konsisten antar waktu ingest.
 - Bergantung pada `stg_prices`: jalankan `01_stg_prices.sql` sebelum file ini.
+
+## market.moving_averages (mart, view)
+
+Moving average harga penutupan per saham atas N hari bursa terakhir
+(termasuk hari itu), dihitung dari `market.stg_prices` dengan window frame
+`ROWS BETWEEN N-1 PRECEDING AND CURRENT ROW`.
+
+| Kolom | Tipe | Keterangan |
+|---|---|---|
+| symbol, ticker | text | sama seperti stg_prices |
+| trade_date | date | hari bursa |
+| close | numeric | harga penutupan mentah |
+| ma_7 | numeric | rata-rata 7 hari bursa, 4 desimal; NULL untuk 6 baris pertama tiap saham |
+| ma_30 | numeric | rata-rata 30 hari bursa, 4 desimal; NULL untuk 29 baris pertama tiap saham |
+
+Catatan:
+- Memakai `ROWS` (hari bursa), bukan `RANGE` (hari kalender).
+- Celah data membuat frame mencakup rentang waktu lebih panjang; cek
+  `days_since_prev` di `daily_returns`.
+- Dihitung dari harga mentah: setelah stock split, MA turun tajam sampai
+  frame tidak lagi berisi harga sebelum split.
