@@ -28,3 +28,17 @@ class DatabaseSettings(BaseSettings):
     user: str
     password: SecretStr
     connect_timeout: int = 5
+    owner_user: str | None = None
+    owner_password: SecretStr | None = None
+
+    def as_owner(self) -> DatabaseSettings | None:
+        """Salinan pengaturan dengan kredensial pemilik schema (untuk transform)
+
+        Kembalikan None kalau DB_OWNER_USER atau DB_OWNER_PASSWORD masih belum diisi."""
+
+        if self.owner_user is None or self.owner_password is None:
+            return None
+
+        return self.model_copy(
+            update={"user": self.owner_user, "password": self.owner_password}
+        )
