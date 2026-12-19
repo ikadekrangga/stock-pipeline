@@ -110,3 +110,29 @@ Catatan:
   `days_since_prev` di `daily_returns`.
 - Dihitung dari harga mentah: setelah stock split, MA turun tajam sampai
   frame tidak lagi berisi harga sebelum split.
+
+  ## market.monthly_prices (mart, materialized view)
+
+Ringkasan OHLCV bulanan per saham dari `market.stg_prices`, disimpan fisik
+dan diperbarui dengan `REFRESH MATERIALIZED VIEW CONCURRENTLY`
+(menjalankan ulang `04_monthly_prices.sql` sudah termasuk refresh).
+
+| Kolom | Tipe | Keterangan |
+|---|---|---|
+| symbol, ticker | text | sama seperti stg_prices |
+| month | date | tanggal 1 bulan itu |
+| first_trade_date, last_trade_date | date | hari bursa pertama dan terakhir di bulan itu |
+| open | numeric | open hari bursa pertama |
+| high, low | numeric | high tertinggi dan low terendah sebulan |
+| close | numeric | close hari bursa terakhir |
+| volume | bigint | total volume sebulan |
+| trading_days | bigint | jumlah hari bursa yang ada datanya |
+| monthly_return | numeric | `close / close bulan lalu - 1`, 8 desimal; NULL untuk bulan pertama |
+
+Catatan:
+- Unique index `(symbol, month)` wajib ada untuk refresh `CONCURRENTLY`.
+- Hanya `stocks_owner` yang dapat me-refresh; `stocks_app` hanya membaca.
+- Bulan berjalan bersifat month-to-date dan berubah di setiap refresh.
+- Isi hanya sesegar refresh terakhir: jalankan setelah setiap load.
+- Mengubah definisi query perlu `DROP MATERIALIZED VIEW` lalu dibuat ulang,
+  karena `IF NOT EXISTS` tidak menimpa definisi lama.
