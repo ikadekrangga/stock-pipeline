@@ -67,3 +67,25 @@ Staging layer: harga harian bersih dari `raw_prices`. Dibuat oleh `sql/transform
   - `volume` ≥ 0 (sekaligus tidak `NULL`).
 - **Kolom tambahan:** `ticker` (simbol tanpa `.JK`). `dividends` dan `stock_splits` yang kosong diisi 0.
 - **Hak akses:** `stocks_app` hanya `SELECT`.
+
+## market.daily_returns (mart, view)
+
+Return harian per saham, dihitung dari `market.stg_prices` dengan `LAG()`
+per `symbol` berurutan `trade_date`.
+
+| Kolom | Tipe | Keterangan |
+|---|---|---|
+| symbol, ticker | text | sama seperti stg_prices |
+| trade_date | date | hari bursa |
+| close | numeric | harga penutupan mentah |
+| prev_trade_date | date | hari bursa sebelumnya (NULL untuk baris pertama) |
+| prev_close | numeric | harga penutupan hari bursa sebelumnya |
+| days_since_prev | integer | jarak kalender ke hari bursa sebelumnya; nilai besar menandakan celah data |
+| price_return | numeric | `close / prev_close - 1`, 8 desimal |
+| total_return | numeric | `(close + dividends) / (prev_close / split) - 1`, 8 desimal |
+
+Catatan:
+- Return disimpan sebagai pecahan (0.0123 = 1,23%).
+- `adj_close` sengaja tidak dipakai karena Yahoo menyesuaikannya mundur
+  setiap ada dividen/split baru, sehingga tidak konsisten antar waktu ingest.
+- Bergantung pada `stg_prices`: jalankan `01_stg_prices.sql` sebelum file ini.

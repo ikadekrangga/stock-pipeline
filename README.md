@@ -225,3 +225,4 @@ View analitik ada di `sql/transform/`, dijalankan sebagai `stocks_owner` sesuai 
 ```bash
 docker compose exec -T postgres psql -U stocks_owner -d stocks < sql/transform/01_stg_prices.sql
 ```
+docker compose exec -T postgres psql -U stocks_owner -d stocks < sql/transform/02_daily_returns.sql
