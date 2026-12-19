@@ -521,3 +521,116 @@ def test_recording_failure_does_not_change_exit_code(
     names = event_names(read_events(capsys))
     assert names.count("run_record_failed") == 1
     assert names[-1] == "run_finished"
+
+
+OWNER_SETTINGS = DatabaseSettings(
+    _env_file=None,
+    user="app",
+    password="s3cret",
+    owner_user="owner",
+    owner_password="0wner-s3cret",
+)
+
+
+def make_sql_files(tmp_path, *names: str):
+    """Buat file SQL transform kosong-isi di tmp_path."""
+    for name in names:
+        (tmp_path / name).write_text("SELECT 1;")
+    return tmp_path
+
+
+@pytest.fixture
+def fake_transform(monkeypatch):
+    """Ganti koneksi dan apply_sql_file; catat user koneksi dan file yang dijalankan."""
+    calls: dict[str, list] = {"users": [], "files": []}
+
+    def connect(settings):
+        calls["users"].append(settings.user)
+        return FakeConnection()
+
+    def apply_sql_file(conn, path):
+        calls["files"].append(path.name)
+
+    monkeypatch.setattr("stock_pipeline.cli.connect", connect)
+    monkeypatch.setattr("stock_pipeline.cli.apply_sql_file", apply_sql_file)
+    return calls
+
+
+def test_transform_runs_files_in_order_as_owner(
+    fake_transform, run_recorder, capsys, tmp_path
+):
+    sql_dir = make_sql_files(tmp_path, "02_b.sql", "01_a.sql")
+
+    exit_code = main(
+        ["transform", "--sql-dir", str(sql_dir)], db_settings=OWNER_SETTINGS
+    )
+
+    assert exit_code == EXIT_OK
+    assert fake_transform["users"] == ["owner"]
+    assert fake_transform["files"] == ["01_a.sql", "02_b.sql"]
+    summary = next(e for e in read_events(capsys) if e["event"] == "transform_summary")
+    assert summary["files_applied"] == 2
+    assert run_recorder.started[0]["command"] == "transform"
+    assert run_recorder.finished[0]["status"] == "success"
+
+
+def test_transform_stops_at_first_failed_file(monkeypatch, capsys, tmp_path):
+    sql_dir = make_sql_files(tmp_path, "01_a.sql", "02_b.sql", "03_c.sql")
+    applied: list[str] = []
+
+    def apply_sql_file(conn, path):
+        if path.name == "02_b.sql":
+            raise psycopg.errors.SyntaxError('syntax error at or near "FROM"')
+        applied.append(path.name)
+
+    monkeypatch.setattr("stock_pipeline.cli.connect", lambda settings: FakeConnection())
+    monkeypatch.setattr("stock_pipeline.cli.apply_sql_file", apply_sql_file)
+
+    exit_code = main(
+        ["transform", "--sql-dir", str(sql_dir)], db_settings=OWNER_SETTINGS
+    )
+
+    assert exit_code == EXIT_FAILURE
+    assert applied == ["01_a.sql"]
+    failed = next(
+        e for e in read_events(capsys) if e["event"] == "transform_file_failed"
+    )
+    assert failed["file"] == "02_b.sql"
+    assert failed["error_type"] == "SyntaxError"
+
+
+def test_transform_without_owner_credentials_exits_one(
+    fake_transform, capsys, tmp_path
+):
+    sql_dir = make_sql_files(tmp_path, "01_a.sql")
+    no_owner = DatabaseSettings(
+        _env_file=None,
+        user="app",
+        password="s3cret",
+        owner_user=None,
+        owner_password=None,
+    )
+
+    exit_code = main(["transform", "--sql-dir", str(sql_dir)], db_settings=no_owner)
+
+    assert exit_code == EXIT_FAILURE
+    assert fake_transform["users"] == []
+    assert "db_owner_credentials_missing" in event_names(read_events(capsys))
+
+
+def test_transform_without_sql_files_exits_one(fake_transform, capsys, tmp_path):
+    exit_code = main(
+        ["transform", "--sql-dir", str(tmp_path)], db_settings=OWNER_SETTINGS
+    )
+
+    assert exit_code == EXIT_FAILURE
+    assert fake_transform["users"] == []
+    assert "transform_files_not_found" in event_names(read_events(capsys))
+
+
+def test_transform_does_not_log_owner_password(fake_transform, capsys, tmp_path):
+    sql_dir = make_sql_files(tmp_path, "01_a.sql")
+
+    main(["transform", "--sql-dir", str(sql_dir)], db_settings=OWNER_SETTINGS)
+
+    assert "0wner-s3cret" not in capsys.readouterr().out

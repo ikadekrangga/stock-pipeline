@@ -40,6 +40,11 @@ from stock_pipeline.trading_calendar import (
     XIDXCalendar,
     trading_days_between,
 )
+from stock_pipeline.transform import (
+    DEFAULT_TRANSFORM_DIR,
+    apply_sql_file,
+    list_transform_files,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +156,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=DEFAULT_RAW_DIR,
         help="Folder raw layer sumber (default: data/raw).",
+    )
+    transform_parser = subparsers.add_parser(
+        "transform",
+        help="Jalankan file SQL transform (staging dan mart) sebagai pemilik schema.",
+    )
+    transform_parser.add_argument(
+        "--sql-dir",
+        type=Path,
+        default=DEFAULT_TRANSFORM_DIR,
+        help="Folder file SQL Transform (default: sql/transform).",
     )
 
     subparsers.add_parser(
@@ -359,6 +374,70 @@ def _load(
     return combine_exit_codes(exit_codes)
 
 
+def run_transform(
+    sql_dir: Path, settings: DatabaseSettings | None, recorder: RunRecorder
+) -> int:
+    """Menjalankan semua file sql transform secara berurutan."""
+
+    return run_command(
+        "transform",
+        lambda run: _transform(sql_dir, settings),
+        recorder,
+        sql_dir=sql_dir,
+    )
+
+
+def _transform(sql_dir: Path, settings: DatabaseSettings | None) -> int:
+    """Isi utama tahap transform : Satu koneksi pemilik, satu transaksi file."""
+    files = list_transform_files(sql_dir)
+    logger.info("transform_planned", extra={"files": [path.name for path in files]})
+    if not files:
+        logger.error("transform_files_not_found", extra={"sql_dir": str(sql_dir)})
+        return EXIT_FAILURE
+
+    settings = settings or _load_db_settings()
+    if settings is None:
+        return EXIT_FAILURE
+
+    owner_settings = settings.as_owner()
+    if owner_settings is None:
+        logger.error(
+            "db_owner_credentials_missing",
+            extra={"required": ["DB_OWNER_USER", "DB_OWNER_PASSWORD"]},
+        )
+        return EXIT_FAILURE
+
+    try:
+        with connect(owner_settings) as conn:
+            for path in files:
+                started = time.perf_counter()
+                try:
+                    apply_sql_file(conn, path)
+                except psycopg.Error as exc:
+                    logger.error(
+                        "transform_file_failed",
+                        extra={
+                            "file": path.name,
+                            "error_type": type(exc).__name__,
+                            "error": str(exc),
+                        },
+                    )
+                    return EXIT_FAILURE
+                logger.info(
+                    "transform_file_applied",
+                    extra={"file": path.name, "duration_ms": _elapsed_ms(started)},
+                )
+    except psycopg.OperationalError as exc:
+        logger.error(
+            "db_connection_failed",
+            extra={"error_type": type(exc).__name__, "error": str(exc)},
+        )
+        return EXIT_FAILURE
+
+    logger.info("transform_summary", extra={"files_applied": len(files)})
+    return EXIT_OK
+
+
 def _load_db_settings() -> DatabaseSettings | None:
     """Baca DatabaseSettings; kalau tidak valid, catat field yang salah."""
     try:
@@ -527,6 +606,9 @@ def main(
         return run_load(
             args.date, args.all, args.data_dir, calendar, db_settings, recorder
         )
+
+    if args.command == "transform":
+        return run_transform(args.sql_dir, db_settings, recorder)
 
     if args.command == "db-check":
         return run_db_check(db_settings, recorder)
